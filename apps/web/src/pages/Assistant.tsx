@@ -17,12 +17,17 @@ import {
   Copy,
   ShieldAlert,
   Lock,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import { useAuthStore } from '../stores/useAuthStore';
 import { MemoryModal } from '../components/assistant/MemoryModal';
 import { ActionCard, ActionCardData } from '../components/assistant/ActionCard';
+import { useVoiceRecognition } from '../hooks/useVoiceRecognition';
 
 interface ToolCall {
   tool: string;
@@ -60,6 +65,42 @@ export const Assistant: React.FC = () => {
   const [isMemoryOpen, setIsMemoryOpen] = useState(false);
   const [threadId, setThreadId] = useState<string | undefined>(undefined);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
+
+  const {
+    isListening,
+    startListening,
+    stopListening,
+    speakText,
+    stopSpeaking,
+    isSpeaking,
+  } = useVoiceRecognition({
+    lang: 'en-IN',
+    onResult: (transcriptText) => {
+      setInput(transcriptText);
+    },
+    onError: (err) => {
+      console.warn('[Assistant Voice Error]:', err);
+    },
+  });
+
+  const toggleListen = () => {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  };
+
+  const handleToggleSpeak = (idx: number, text: string) => {
+    if (speakingIndex === idx && isSpeaking) {
+      stopSpeaking();
+      setSpeakingIndex(null);
+    } else {
+      setSpeakingIndex(idx);
+      speakText(text);
+    }
+  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -472,9 +513,27 @@ export const Assistant: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Copy Response Footer */}
+                    {/* Assistant Message Actions (Listen & Copy) */}
                     {m.sender === 'assistant' && (
-                      <div className="flex items-center justify-end pt-2 mt-2 border-t border-white/[0.06] text-[10px] text-muted">
+                      <div className="flex items-center justify-end gap-3 pt-2 mt-2 border-t border-white/[0.06] text-[10px] text-muted">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSpeak(idx, m.text)}
+                          className="hover:text-blue-400 flex items-center gap-1 transition-colors p-0.5 rounded"
+                          title={speakingIndex === idx && isSpeaking ? 'Stop speaking' : 'Listen to response'}
+                        >
+                          {speakingIndex === idx && isSpeaking ? (
+                            <>
+                              <VolumeX className="w-3 h-3 text-rose-400 animate-pulse" />
+                              <span className="text-rose-400">Stop</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3 h-3" />
+                              <span>Listen</span>
+                            </>
+                          )}
+                        </button>
                         <button
                           onClick={() => handleCopy(m.text, idx)}
                           className="hover:text-white flex items-center gap-1 transition-colors p-0.5 rounded"
@@ -533,7 +592,41 @@ export const Assistant: React.FC = () => {
       {/* 3. SINGLE FIXED COMPOSER (BOTTOM) */}
       {/* ========================================================================= */}
       <footer className="p-3 sm:p-4 border-t border-primary/80 bg-background/70 backdrop-blur-xl rounded-b-3xl">
+        {isListening && (
+          <div className="flex items-center justify-between px-3.5 py-1.5 mb-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-400 font-medium animate-pulse">
+            <span className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
+              Listening in Hinglish & English... Bolna shuru karein
+            </span>
+            <button
+              type="button"
+              onClick={stopListening}
+              className="text-xs font-bold text-rose-300 underline"
+            >
+              Done
+            </button>
+          </div>
+        )}
+
         <div className="relative flex items-end gap-2 bg-panel/90 border border-white/[0.08] focus-within:border-blue-500/50 rounded-2xl p-2 transition-colors shadow-lg">
+          <button
+            type="button"
+            onClick={toggleListen}
+            disabled={loading}
+            className={`p-2 rounded-xl transition-all shadow shrink-0 flex items-center justify-center ${
+              isListening
+                ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40 animate-pulse ring-2 ring-rose-500/30'
+                : 'bg-secondary hover:bg-slate-700 text-slate-300 hover:text-blue-400 border border-white/[0.08]'
+            }`}
+            title={isListening ? 'Stop listening' : 'Voice command (Tap & Speak)'}
+          >
+            {isListening ? (
+              <MicOff className="w-4 h-4 text-rose-400" />
+            ) : (
+              <Mic className="w-4 h-4 text-blue-400" />
+            )}
+          </button>
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -541,7 +634,7 @@ export const Assistant: React.FC = () => {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={loading}
-            placeholder="Ask anything or talk naturally…"
+            placeholder={isListening ? 'Listening your voice…' : 'Ask anything or talk naturally…'}
             className="flex-1 bg-transparent border-0 resize-none text-xs sm:text-sm text-primary placeholder-slate-500 focus:outline-none px-2 py-1 max-h-[120px] scrollbar-thin"
           />
 

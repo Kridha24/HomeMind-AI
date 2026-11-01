@@ -1,8 +1,23 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, X, Send, Bot, User, RefreshCw, Trash2, ArrowRight, ShieldAlert } from 'lucide-react';
+import {
+  Sparkles,
+  X,
+  Send,
+  Bot,
+  User,
+  RefreshCw,
+  Trash2,
+  ArrowRight,
+  ShieldAlert,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { ActionCard, ActionCardData } from '../assistant/ActionCard';
+import { useVoiceRecognition } from '../../hooks/useVoiceRecognition';
 
 interface AIChatDrawerProps {
   isOpen: boolean;
@@ -35,7 +50,43 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [threadId, setThreadId] = useState<string | undefined>(undefined);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const {
+    isListening,
+    startListening,
+    stopListening,
+    speakText,
+    stopSpeaking,
+    isSpeaking,
+  } = useVoiceRecognition({
+    lang: 'en-IN',
+    onResult: (transcriptText) => {
+      setInput(transcriptText);
+    },
+    onError: (err) => {
+      console.warn('[AIChatDrawer Voice Error]:', err);
+    },
+  });
+
+  const toggleListen = () => {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  };
+
+  const handleToggleSpeak = (msgId: string, text: string) => {
+    if (speakingMessageId === msgId && isSpeaking) {
+      stopSpeaking();
+      setSpeakingMessageId(null);
+    } else {
+      setSpeakingMessageId(msgId);
+      speakText(text);
+    }
+  };
 
   // Auto-scroll on new messages
   useEffect(() => {
@@ -302,9 +353,31 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
                   }`}
                 >
                   <div>{formatMarkdown(m.text)}</div>
-                  <span className="block text-[9px] opacity-50 text-right mt-1">
-                    {m.timestamp}
-                  </span>
+                  <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-100 dark:border-slate-700/50">
+                    {m.sender === 'bot' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSpeak(m.id, m.text)}
+                        className="flex items-center gap-1 text-[10px] text-blue-600 dark:text-blue-400 hover:underline"
+                        title={speakingMessageId === m.id && isSpeaking ? "Stop speaking" : "Listen in voice"}
+                      >
+                        {speakingMessageId === m.id && isSpeaking ? (
+                          <>
+                            <VolumeX className="w-3 h-3 text-rose-500 animate-pulse" />
+                            <span className="text-rose-500 font-medium">Stop audio</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3 h-3" />
+                            <span>Listen</span>
+                          </>
+                        )}
+                      </button>
+                    ) : <span />}
+                    <span className="text-[9px] opacity-50">
+                      {m.timestamp}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Action Cards (Income, Expense, Task, Grocery, Bill) */}
@@ -409,19 +482,54 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
           }}
           className="p-2.5 sm:p-3 border-t border-primary bg-panel/90 backdrop-blur pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
         >
-          <div className="flex items-center gap-2 bg-surface-input border border-input focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 rounded-xl p-1.5 transition-all shadow-inner">
+          {isListening && (
+            <div className="flex items-center justify-between px-2.5 py-1 mb-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-[11px] text-rose-500 font-medium animate-pulse">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                Listening... Bolna shuru karein (Hinglish/English)
+              </span>
+              <button
+                type="button"
+                onClick={stopListening}
+                className="text-[10px] font-bold text-rose-600 dark:text-rose-400 underline ml-2"
+              >
+                Done
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 sm:gap-2 bg-surface-input border border-input focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 rounded-xl p-1.5 transition-all shadow-inner">
+            <button
+              type="button"
+              onClick={toggleListen}
+              disabled={loading}
+              className={`p-1.5 rounded-lg transition-all shadow shrink-0 flex items-center justify-center ${
+                isListening
+                  ? 'bg-rose-500/20 text-rose-500 border border-rose-500/40 animate-pulse ring-2 ring-rose-500/30'
+                  : 'bg-panel hover:bg-surface text-secondary hover:text-blue-500 border border-primary/40'
+              }`}
+              title={isListening ? 'Stop listening' : 'Voice command (Tap & Speak)'}
+            >
+              {isListening ? (
+                <MicOff className="w-3.5 h-3.5 text-rose-500" />
+              ) : (
+                <Mic className="w-3.5 h-3.5 text-blue-500" />
+              )}
+            </button>
+
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={loading}
-              placeholder="Ask anything or talk naturally…"
+              placeholder={isListening ? 'Listening your voice…' : 'Ask anything or speak naturally…'}
               className="flex-1 bg-transparent text-xs text-primary placeholder:text-muted focus:outline-none px-2 py-1 font-medium"
             />
             <button
               type="submit"
               disabled={!input.trim() || loading}
               className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white p-1.5 rounded-lg transition-all shadow shrink-0"
+              title="Send message"
             >
               <Send className="w-3.5 h-3.5" />
             </button>
