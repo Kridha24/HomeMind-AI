@@ -12,6 +12,7 @@ import {
   Info,
   Search,
   X,
+  MessageSquareHeart,
 } from 'lucide-react';
 import { SettingsNavItem } from './primitives/SettingsNavItem';
 
@@ -27,6 +28,7 @@ export type SettingsTabId =
   | 'ai'
   | 'privacy'
   | 'integrations'
+  | 'support'
   | 'about';
 
 export interface NavItemConfig {
@@ -112,6 +114,14 @@ export const SETTINGS_NAV_ITEMS: NavItemConfig[] = [
     icon: Plug,
     keywords: ['integrations', 'google', 'firebase', 'android', 'sms', 'fcm', 'plugins', 'sync'],
     accent: 'indigo',
+  },
+  {
+    id: 'support',
+    label: 'Feedback & Support',
+    description: 'Direct contact, complaints & suggestions',
+    icon: MessageSquareHeart,
+    keywords: ['feedback', 'support', 'complaint', 'suggestion', 'contact', 'mail', 'help', 'developer', 'message'],
+    accent: 'rose',
   },
   {
     id: 'about',

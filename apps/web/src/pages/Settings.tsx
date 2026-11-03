@@ -20,6 +20,7 @@ import { AppearanceSettings } from '../components/settings/sections/AppearanceSe
 import { AISettings } from '../components/settings/sections/AISettings';
 import { PrivacySettings } from '../components/settings/sections/PrivacySettings';
 import { IntegrationSettings } from '../components/settings/sections/IntegrationSettings';
+import { SupportFeedbackSettings } from '../components/settings/sections/SupportFeedbackSettings';
 import { AboutSettings } from '../components/settings/sections/AboutSettings';
 
 export const Settings: React.FC = () => {
@@ -84,6 +85,8 @@ export const Settings: React.FC = () => {
         return <PrivacySettings />;
       case 'integrations':
         return <IntegrationSettings />;
+      case 'support':
+        return <SupportFeedbackSettings />;
       case 'about':
         return <AboutSettings />;
       default:

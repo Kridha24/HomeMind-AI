@@ -19,6 +19,7 @@ import * as aiController from '../controllers/aiController';
 import * as reportController from '../controllers/reportController';
 import * as settingController from '../controllers/settingController';
 import * as assistantController from '../controllers/assistantController';
+import * as feedbackController from '../controllers/feedbackController';
 import { validate } from '../middleware/validator';
 import { googleAuthSchema } from '../utils/validators';
 import {
@@ -163,5 +164,8 @@ router.get('/reports/monthly/pdf', reportController.exportMonthlyReport);
 
 // Signed Object Storage (Receipts, Avatars, Documents)
 router.use('/storage', storageRoutes);
+
+// In-App Support & Direct Feedback Dispatch
+router.post('/support/feedback', feedbackController.submitFeedback);
 
 export default router;
