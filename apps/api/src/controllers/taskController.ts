@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { prisma } from '../repositories/db';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { invalidateHouseholdDashboard } from '../infrastructure/redis/redisClient';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../infrastructure/redis/redisClient';
 import { emitTaskUpdate } from '../services/realtimeGateway';
 
 export const getTasks = async (req: AuthenticatedRequest, res: Response) => {
@@ -44,6 +44,17 @@ export const getTasks = async (req: AuthenticatedRequest, res: Response) => {
       ];
     }
 
+    const isDefaultQuery =
+      (!status || status === 'ALL') &&
+      (!priority || priority === 'ALL') &&
+      (!assigneeId || assigneeId === 'ALL') &&
+      !search?.trim();
+    const cacheKey = buildCacheKey('tasks', householdId, 'all');
+    if (isDefaultQuery) {
+      const cached = await redis.get<any>(cacheKey).catch(() => null);
+      if (cached) return res.json(cached);
+    }
+
     const tasks = await prisma.task.findMany({
       where: whereClause,
       include: {
@@ -56,7 +67,11 @@ export const getTasks = async (req: AuthenticatedRequest, res: Response) => {
       ],
     });
 
-    res.json({ tasks });
+    const payload = { tasks };
+    if (isDefaultQuery) {
+      await redis.set(cacheKey, payload, 30).catch(() => {});
+    }
+    res.json(payload);
   } catch (err: any) {
     console.error('[getTasks] Error:', err.message);
     res.status(500).json({ error: 'Failed to fetch tasks.' });

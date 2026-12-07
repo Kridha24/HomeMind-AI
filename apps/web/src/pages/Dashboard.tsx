@@ -768,68 +768,84 @@ export const Dashboard: React.FC = () => {
       )}
       </div>
 
-      {/* Modals with Edit Support */}
-      <AddIncomeModal
-        isOpen={showIncomeModal}
-        initialData={editingIncome}
-        onClose={() => {
-          setShowIncomeModal(false);
-          setEditingIncome(null);
-        }}
-        onSuccess={handleRefreshAll}
-      />
-      <AddExpenseModal
-        isOpen={showExpenseModal}
-        initialData={editingExpense}
-        onClose={() => {
-          setShowExpenseModal(false);
-          setEditingExpense(null);
-        }}
-        onSuccess={handleRefreshAll}
-      />
-      <AddBillModal
-        isOpen={showBillModal}
-        initialData={editingBill}
-        onClose={() => {
-          setShowBillModal(false);
-          setEditingBill(null);
-        }}
-        onSuccess={handleRefreshAll}
-      />
-      <AddGroceryModal
-        isOpen={showGroceryModal}
-        onClose={() => setShowGroceryModal(false)}
-        onSuccess={handleRefreshAll}
-      />
-      <AddApplianceModal
-        isOpen={showApplianceModal}
-        onClose={() => setShowApplianceModal(false)}
-        onSuccess={handleRefreshAll}
-      />
-      <AddTaskModal
-        isOpen={showTaskModal}
-        onClose={() => setShowTaskModal(false)}
-        onSuccess={handleRefreshAll}
-      />
-      <InviteMemberModal
-        isOpen={showInviteModal}
-        onClose={() => setShowInviteModal(false)}
-        householdName={household?.name || 'Home Residence'}
-        inviteCode={household?.inviteCode || ''}
-      />
+      {/* Modals with Edit Support — conditionally mounted only when opened */}
+      {showIncomeModal && (
+        <AddIncomeModal
+          isOpen={showIncomeModal}
+          initialData={editingIncome}
+          onClose={() => {
+            setShowIncomeModal(false);
+            setEditingIncome(null);
+          }}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showExpenseModal && (
+        <AddExpenseModal
+          isOpen={showExpenseModal}
+          initialData={editingExpense}
+          onClose={() => {
+            setShowExpenseModal(false);
+            setEditingExpense(null);
+          }}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showBillModal && (
+        <AddBillModal
+          isOpen={showBillModal}
+          initialData={editingBill}
+          onClose={() => {
+            setShowBillModal(false);
+            setEditingBill(null);
+          }}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showGroceryModal && (
+        <AddGroceryModal
+          isOpen={showGroceryModal}
+          onClose={() => setShowGroceryModal(false)}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showApplianceModal && (
+        <AddApplianceModal
+          isOpen={showApplianceModal}
+          onClose={() => setShowApplianceModal(false)}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showTaskModal && (
+        <AddTaskModal
+          isOpen={showTaskModal}
+          onClose={() => setShowTaskModal(false)}
+          onSuccess={handleRefreshAll}
+        />
+      )}
+      {showInviteModal && (
+        <InviteMemberModal
+          isOpen={showInviteModal}
+          onClose={() => setShowInviteModal(false)}
+          householdName={household?.name || 'Home Residence'}
+          inviteCode={household?.inviteCode || ''}
+        />
+      )}
 
       {/* Member Detail Drawer */}
-      <MemberDetailDrawer
-        member={selectedMember}
-        isOpen={showMemberDetail}
-        onClose={() => setShowMemberDetail(false)}
-        currentUserId={user?.id}
-        currentUserRole={user?.role}
-        activeTasksCount={pendingTasks.filter((t: any) => t.assignedTo === selectedMember?.id).length}
-        onOpenRoleChange={() => {}}
-        onOpenTransferOwnership={() => {}}
-        onOpenRemoveMember={() => {}}
-      />
+      {showMemberDetail && selectedMember && (
+        <MemberDetailDrawer
+          member={selectedMember}
+          isOpen={showMemberDetail}
+          onClose={() => setShowMemberDetail(false)}
+          currentUserId={user?.id}
+          currentUserRole={user?.role}
+          activeTasksCount={pendingTasks.filter((t: any) => t.assignedTo === selectedMember?.id).length}
+          onOpenRoleChange={() => {}}
+          onOpenTransferOwnership={() => {}}
+          onOpenRemoveMember={() => {}}
+        />
+      )}
     </>
   );
 };

@@ -1,11 +1,17 @@
 import { BillRepository } from './bill.repository';
-import { invalidateHouseholdDashboard } from '../../infrastructure/redis/redisClient';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../../infrastructure/redis/redisClient';
 import { CreateBillDto, UpdateBillDto, MarkBillPaidDto } from './bill.types';
 
 export class BillService {
   public static async getBills(householdId: string, userId: string, role: string) {
     const isMember = role === 'MEMBER';
-    return BillRepository.findMany(householdId, userId, isMember);
+    const cacheKey = buildCacheKey('bills', householdId, isMember ? userId : 'all');
+    const cached = await redis.get<any>(cacheKey).catch(() => null);
+    if (cached) return cached;
+
+    const bills = await BillRepository.findMany(householdId, userId, isMember);
+    await redis.set(cacheKey, bills, 30).catch(() => {});
+    return bills;
   }
 
   public static async createBill(householdId: string, userId: string, dto: CreateBillDto) {

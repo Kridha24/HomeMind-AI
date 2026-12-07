@@ -1,9 +1,37 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, memo } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { MapPin, Hourglass, ShieldCheck, Calendar, Clock, Home as HomeIcon, CheckSquare, Receipt } from 'lucide-react';
 import { getGreetingName, getTimeGreeting } from './utils/dashboardUtils';
 import { useI18n } from '../../utils/i18n';
 import { getRoleConfig } from '../../features/household/utils/householdFormatters';
+
+// Isolated leaf clock so the heavy SVG hero banner NEVER re-renders every second
+const LiveClockDisplay: React.FC = memo(() => {
+  const [timeStr, setTimeStr] = useState<string>(() =>
+    new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })
+  );
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setTimeStr(
+        new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true,
+        })
+      );
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return <>{timeStr}</>;
+});
 
 interface DashboardGreetingProps {
   user: any;
@@ -33,25 +61,6 @@ export const DashboardGreeting: React.FC<DashboardGreetingProps> = ({
   const greetingName = getGreetingName(user);
   const { period } = getTimeGreeting();
 
-  // Dynamic live time
-  const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
-  useEffect(() => {
-    const updateTime = () => {
-      const now = new Date();
-      setCurrentTimeStr(
-        now.toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true,
-        })
-      );
-    };
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
-    return () => clearInterval(interval);
-  }, []);
-
   const localizedGreeting =
     period === 'morning'
       ? t('dash.goodMorning', 'Good morning')
@@ -61,7 +70,7 @@ export const DashboardGreeting: React.FC<DashboardGreetingProps> = ({
 
   const role = user?.role || 'MEMBER';
   const roleConfig = getRoleConfig(role);
-  const householdName = household?.name || (user?.name ? `${user.name}'s Home` : "Mihir kridha Shekhar Gupta's Home");
+  const householdName = household?.name || (user?.name ? `${user.name}'s Home` : 'My Household');
 
   const localizedDateStr = formatDate(new Date(), {
     weekday: 'long',
@@ -78,10 +87,17 @@ export const DashboardGreeting: React.FC<DashboardGreetingProps> = ({
       className="relative overflow-hidden rounded-3xl border border-indigo-200/70 dark:border-indigo-500/20 shadow-[0_18px_40px_-28px_rgba(79,70,229,0.55)] bg-gradient-to-br from-indigo-50 via-sky-50 to-emerald-50 dark:from-indigo-950/60 dark:via-slate-900 dark:to-emerald-950/40"
       aria-label="Household Command Header"
     >
-      {/* Ambient decorative shapes & glows */}
-      <div aria-hidden="true" className="pointer-events-none absolute -top-16 -right-10 w-72 h-72 rounded-full bg-gradient-to-br from-indigo-400/25 to-purple-500/20 blur-3xl" />
-      <div aria-hidden="true" className="pointer-events-none absolute -bottom-20 left-1/3 w-80 h-52 rounded-full bg-emerald-300/20 dark:bg-emerald-500/10 blur-3xl" />
-      <div aria-hidden="true" className="pointer-events-none absolute top-6 left-[45%] w-32 h-32 rounded-full bg-amber-200/30 dark:bg-amber-500/10 blur-2xl" />
+      {/* Zero-cost radial ambient glows (replaces heavy GPU blur-3xl filter layers) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-16 -right-10 w-72 h-72 rounded-full"
+        style={{ background: 'radial-gradient(circle, rgba(99,102,241,0.18) 0%, transparent 70%)' }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-20 left-1/3 w-80 h-52 rounded-full"
+        style={{ background: 'radial-gradient(circle, rgba(16,185,129,0.14) 0%, transparent 70%)' }}
+      />
 
       {/* Modern 3D Smart Eco-Villa Illustration on the right */}
       <div className="pointer-events-none absolute right-2 sm:right-6 bottom-0 top-0 w-72 lg:w-96 hidden md:flex items-center justify-end overflow-hidden opacity-90 select-none">
@@ -182,7 +198,7 @@ export const DashboardGreeting: React.FC<DashboardGreetingProps> = ({
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-sky-200/90 dark:border-sky-500/30 font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300 shadow-2xs">
                   <Clock className="w-3.5 h-3.5 text-sky-500 flex-shrink-0" />
-                  {currentTimeStr || '02:57:38 pm'}
+                  <LiveClockDisplay />
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-emerald-200/90 dark:border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shadow-2xs">
                   <MapPin className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />

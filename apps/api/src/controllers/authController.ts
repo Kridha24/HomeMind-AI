@@ -14,6 +14,7 @@ import { verifyFirebaseIdToken } from '../services/firebaseAuthService';
 import { generateCryptographicOTP, sendMobileSMS } from '../services/smsService';
 import { emailService } from '../services/emailService';
 import { AuthenticatedRequest, invalidateAuthCache } from '../middleware/auth';
+import { redis, buildCacheKey } from '../infrastructure/redis/redisClient';
 import { canViewHouseholdFinancials } from '../utils/permissions';
 import { normalizePhone, phoneLookupVariants } from '../utils/phone';
 import { checkOTPSendAbuse, checkOTPVerifyLockout } from '../infrastructure/rate-limit';
@@ -934,6 +935,7 @@ export const updateProfile = async (req: AuthenticatedRequest, res: Response) =>
     });
 
     invalidateAuthCache(userId);
+    await redis.invalidatePattern(`*homemind:v1:auth-me:*:${userId}*`).catch(() => {});
 
     const requesterRole = req.user?.role;
     if ((country || currency) && (requesterRole === 'OWNER' || requesterRole === 'CO-OWNER' || requesterRole === 'ADMIN')) {
@@ -1143,6 +1145,7 @@ export const logoutAllDevices = async (req: AuthenticatedRequest, res: Response)
 
     await prisma.refreshToken.deleteMany({ where: { userId } });
     invalidateAuthCache(userId);
+    await redis.invalidatePattern(`*homemind:v1:auth-me:*:${userId}*`).catch(() => {});
 
     await prisma.auditLog.create({
       data: {
@@ -1169,27 +1172,34 @@ export const getMe = async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user?.userId;
     if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
 
-    const user = await prisma.user.findFirst({
-      where: { id: userId, softDelete: false },
-      include: {
-        household: {
-          include: {
-            members: {
-              where: { softDelete: false },
-              select: { id: true, name: true, email: true, phoneNumber: true, age: true, role: true, avatar: true }
+    const cacheKey = buildCacheKey('auth-me', req.user?.householdId || 'none', userId);
+    const cached = await redis.get<any>(cacheKey).catch(() => null);
+    if (cached) {
+      return res.json(cached);
+    }
+
+    const [user, activeSessionsCount] = await Promise.all([
+      prisma.user.findFirst({
+        where: { id: userId, softDelete: false },
+        include: {
+          household: {
+            include: {
+              members: {
+                where: { softDelete: false },
+                select: { id: true, name: true, email: true, phoneNumber: true, age: true, role: true, avatar: true }
+              }
             }
           }
         }
-      }
-    });
+      }),
+      prisma.refreshToken.count({
+        where: { userId, expiresAt: { gt: new Date() } }
+      })
+    ]);
 
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    const activeSessionsCount = await prisma.refreshToken.count({
-      where: { userId, expiresAt: { gt: new Date() } }
-    });
-
-    res.json({
+    const payload = {
       user: {
         id: user.id,
         name: user.name,
@@ -1206,7 +1216,10 @@ export const getMe = async (req: AuthenticatedRequest, res: Response) => {
       },
       household: user.household,
       activeSessionsCount
-    });
+    };
+
+    await redis.set(cacheKey, payload, 30).catch(() => {});
+    res.json(payload);
   } catch (err: any) {
     console.error('[Auth] Error:', err.message);
     res.status(500).json({ error: 'An error occurred. Please try again.' });
@@ -1306,6 +1319,7 @@ export const deleteAccount = async (req: AuthenticatedRequest, res: Response) =>
     // Revoke all refresh tokens
     await prisma.refreshToken.deleteMany({ where: { userId } });
     invalidateAuthCache(userId);
+    await redis.invalidatePattern(`*homemind:v1:auth-me:*:${userId}*`).catch(() => {});
 
     // Deactivate push notification device registrations
     await prisma.deviceRegistration.updateMany({

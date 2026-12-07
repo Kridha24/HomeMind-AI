@@ -257,11 +257,22 @@ export const redis = RedisService.getInstance();
 export const buildCacheKey = RedisService.buildCacheKey;
 
 /**
- * Household Dashboard Invalidation Helper
- * Called when financial or task domain events occur.
+ * Unified Household Read Cache Invalidation Helper
+ * Called whenever financial, bill, grocery, task, or family mutations occur.
+ * Keeps every cached workspace endpoint 100% fresh immediately on writes.
  */
 export async function invalidateHouseholdDashboard(householdId: string): Promise<void> {
   const legacyKey = buildCacheKey('dashboard', householdId);
-  await redis.del(legacyKey);
-  await redis.invalidatePattern(`*homemind:v1:dashboard:${householdId}*`);
+  await Promise.all([
+    redis.del(legacyKey),
+    redis.invalidatePattern(`*homemind:v1:dashboard:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:expenses:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:incomes:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:bills:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:inventory:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:tasks:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:analytics:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:family-members:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:auth-me:${householdId}*`),
+  ]);
 }

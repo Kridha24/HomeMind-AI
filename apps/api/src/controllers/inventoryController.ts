@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { prisma } from '../repositories/db';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { emitGroceryUpdate } from '../services/realtimeGateway';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../infrastructure/redis/redisClient';
 
 export const getInventory = async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -35,6 +36,13 @@ export const getInventory = async (req: AuthenticatedRequest, res: Response) => 
       whereClause.purchaseDate = null;
     }
 
+    const isDefaultQuery = (!category || category === 'ALL') && !search?.trim() && !status;
+    const cacheKey = buildCacheKey('inventory', householdId, 'all');
+    if (isDefaultQuery) {
+      const cached = await redis.get<any>(cacheKey).catch(() => null);
+      if (cached) return res.json(cached);
+    }
+
     const items = await prisma.groceryItem.findMany({
       where: whereClause,
       orderBy: [
@@ -43,7 +51,11 @@ export const getInventory = async (req: AuthenticatedRequest, res: Response) => 
       ],
     });
 
-    res.json({ items });
+    const payload = { items };
+    if (isDefaultQuery) {
+      await redis.set(cacheKey, payload, 30).catch(() => {});
+    }
+    res.json(payload);
   } catch (err: any) {
     console.error('[getInventory] Error:', err.message);
     res.status(500).json({ error: 'Failed to fetch inventory.' });
@@ -88,6 +100,7 @@ export const createGroceryItem = async (req: AuthenticatedRequest, res: Response
       },
     });
 
+    await invalidateHouseholdDashboard(householdId).catch(() => {});
     emitGroceryUpdate(householdId, { action: 'CREATED', item });
 
     import('../modules/notifications/notificationDispatcher')
@@ -153,6 +166,7 @@ export const updateGroceryItem = async (req: AuthenticatedRequest, res: Response
       },
     });
 
+    await invalidateHouseholdDashboard(householdId).catch(() => {});
     emitGroceryUpdate(householdId, { action: 'UPDATED', item: updated });
 
     if (updated.quantity <= updated.minThreshold) {
@@ -204,6 +218,7 @@ export const togglePurchase = async (req: AuthenticatedRequest, res: Response) =
       },
     });
 
+    await invalidateHouseholdDashboard(householdId).catch(() => {});
     emitGroceryUpdate(householdId, { action: 'PURCHASE_TOGGLED', item: updated, purchased: isPurchasing });
 
     res.json({ success: true, item: updated });
@@ -238,6 +253,7 @@ export const updateQuantity = async (req: AuthenticatedRequest, res: Response) =
       },
     });
 
+    await invalidateHouseholdDashboard(householdId).catch(() => {});
     emitGroceryUpdate(householdId, { action: 'QUANTITY_UPDATED', item });
 
     res.json({ item });
@@ -259,6 +275,7 @@ export const deleteGroceryItem = async (req: AuthenticatedRequest, res: Response
 
     await prisma.groceryItem.delete({ where: { id } });
 
+    await invalidateHouseholdDashboard(householdId).catch(() => {});
     emitGroceryUpdate(householdId, { action: 'DELETED', id });
 
     res.json({ success: true, id });

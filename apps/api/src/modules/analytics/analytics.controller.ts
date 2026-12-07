@@ -3,6 +3,7 @@ import { AuthenticatedRequest } from '../../middleware/auth';
 import { AnalyticsService } from './analytics.service';
 import { AnalyticsPeriod } from './analytics.types';
 import { canViewHouseholdAnalytics } from '../../utils/permissions';
+import { redis, buildCacheKey } from '../../infrastructure/redis/redisClient';
 
 export class AnalyticsController {
   /**
@@ -24,12 +25,25 @@ export class AnalyticsController {
 
       const { period, startDate, endDate } = req.query;
 
+      const cacheKey = buildCacheKey(
+        'analytics',
+        householdId,
+        String(period || 'default'),
+        String(startDate || 'none'),
+        String(endDate || 'none')
+      );
+      const cached = await redis.get<any>(cacheKey).catch(() => null);
+      if (cached) {
+        return res.status(200).json(cached);
+      }
+
       const analytics = await AnalyticsService.getHouseholdAnalytics(householdId, {
         period: period as AnalyticsPeriod | undefined,
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined,
       });
 
+      await redis.set(cacheKey, analytics, 60).catch(() => {});
       return res.status(200).json(analytics);
     } catch (err: any) {
       console.error('[AnalyticsController] Error getting household analytics:', err);

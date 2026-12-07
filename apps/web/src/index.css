@@ -340,17 +340,30 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  contain: strict;
+  transform: translateZ(0);
   background:
-    radial-gradient(42% 38% at 88% 4%, rgb(var(--hm-a) / 0.16), transparent 70%),
-    radial-gradient(38% 34% at 22% 0%, rgb(var(--hm-b) / 0.12), transparent 70%),
-    radial-gradient(50% 40% at 70% 100%, rgb(var(--hm-c) / 0.08), transparent 70%);
-  transition: background 400ms ease;
+    radial-gradient(42% 38% at 88% 4%, rgb(var(--hm-a) / 0.14), transparent 70%),
+    radial-gradient(38% 34% at 22% 0%, rgb(var(--hm-b) / 0.10), transparent 70%),
+    radial-gradient(50% 40% at 70% 100%, rgb(var(--hm-c) / 0.06), transparent 70%);
 }
 .dark .hm-ambient {
   background:
-    radial-gradient(42% 38% at 88% 4%, rgb(var(--hm-a) / 0.18), transparent 70%),
-    radial-gradient(38% 34% at 22% 0%, rgb(var(--hm-b) / 0.12), transparent 70%),
-    radial-gradient(50% 40% at 70% 100%, rgb(var(--hm-c) / 0.08), transparent 70%);
+    radial-gradient(42% 38% at 88% 4%, rgb(var(--hm-a) / 0.16), transparent 70%),
+    radial-gradient(38% 34% at 22% 0%, rgb(var(--hm-b) / 0.10), transparent 70%),
+    radial-gradient(50% 40% at 70% 100%, rgb(var(--hm-c) / 0.06), transparent 70%);
+}
+
+/* Global GPU compositing cap: prevents 60fps scroll jank from stacked heavy backdrop-blur layers */
+.backdrop-blur-2xl,
+.backdrop-blur-xl,
+.backdrop-blur-lg {
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+}
+.backdrop-blur-md {
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
 }
 .amb-dashboard { --hm-a: 99 102 241;  --hm-b: 14 165 233;  --hm-c: 16 185 129; }
 .amb-finance   { --hm-a: 16 185 129;  --hm-b: 6 182 212;   --hm-c: 244 63 94; }

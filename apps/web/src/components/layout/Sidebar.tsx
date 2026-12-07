@@ -22,6 +22,7 @@ import { useSettingStore } from '../../stores/useSettingStore';
 import { useI18n } from '../../utils/i18n';
 import { SidebarItem, SidebarAccent } from './SidebarItem';
 import { SidebarTooltip } from './SidebarTooltip';
+import { prefetchRoute } from '../../utils/routePrefetch';
 
 interface SidebarProps {
   isOpen?: boolean;
@@ -88,6 +89,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose, unrea
   ];
 
   const handleHover = (e: React.MouseEvent<HTMLElement>, item: NavItem) => {
+    // Prefetch lazy JS chunk + workspace data on hover so clicks feel instant
+    prefetchRoute(item.path, household?.id, user?.id, user?.role);
+
     if (!sidebarCollapsed) return; // Only show floating tooltip when collapsed
     const rect = e.currentTarget.getBoundingClientRect();
     setHoveredItem({

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MessageSquare, X, ArrowRight, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -139,23 +139,24 @@ export const RealtimeNotificationProvider: React.FC<{ children: React.ReactNode 
         setTotalUnread(res.data.totalUnread || 0);
         setUnreadByConversation(res.data.byConversation || {});
 
-        // Populate drawer notifications from persistent receipts
+        // Populate drawer notifications from persistent receipts in parallel (avoids sequential WebCrypto main-thread stall)
         if (res.data.unreadMessages && Array.isArray(res.data.unreadMessages)) {
-          const items: DrawerMessageNotification[] = [];
-          for (const msg of res.data.unreadMessages) {
-            const preview = await decryptPreviewSafe(msg, msg.conversationId);
-            items.push({
-              id: msg.id,
-              conversationId: msg.conversationId,
-              senderId: msg.senderId,
-              senderName: msg.senderName,
-              senderAvatar: msg.senderAvatar,
-              previewText: preview,
-              timestamp: msg.createdAt,
-              isRead: false,
-              type: msg.conversationType === 'GROUP' ? 'GROUP' : 'DIRECT',
-            });
-          }
+          const items: DrawerMessageNotification[] = await Promise.all(
+            res.data.unreadMessages.map(async (msg: any) => {
+              const preview = await decryptPreviewSafe(msg, msg.conversationId);
+              return {
+                id: msg.id,
+                conversationId: msg.conversationId,
+                senderId: msg.senderId,
+                senderName: msg.senderName,
+                senderAvatar: msg.senderAvatar,
+                previewText: preview,
+                timestamp: msg.createdAt,
+                isRead: false,
+                type: (msg.conversationType === 'GROUP' ? 'GROUP' : 'DIRECT') as 'DIRECT' | 'GROUP',
+              };
+            })
+          );
           setDrawerMessageNotifications(items);
         }
       }
@@ -164,13 +165,16 @@ export const RealtimeNotificationProvider: React.FC<{ children: React.ReactNode 
     }
   }, [user?.id, household?.id]);
 
-  // Initial fetch on login / mount
+  // Defer initial unread fetch slightly so critical Dashboard render & summary win network priority
   useEffect(() => {
-    refreshUnreadCounts();
+    const timer = setTimeout(() => {
+      refreshUnreadCounts();
+    }, 250);
+    return () => clearTimeout(timer);
   }, [refreshUnreadCounts]);
 
   // Request browser notification permission explicitly upon user action
-  const requestBrowserPermission = async (): Promise<NotificationPermission> => {
+  const requestBrowserPermission = useCallback(async (): Promise<NotificationPermission> => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       return 'denied';
     }
@@ -181,7 +185,7 @@ export const RealtimeNotificationProvider: React.FC<{ children: React.ReactNode 
     } catch {
       return 'denied';
     }
-  };
+  }, []);
 
   // Mark a conversation read
   const markConversationRead = useCallback(async (conversationId: string) => {
@@ -359,21 +363,34 @@ export const RealtimeNotificationProvider: React.FC<{ children: React.ReactNode 
     setInAppToasts((prev) => prev.filter((t) => t.id !== toastId));
   };
 
+  const contextValue = useMemo(
+    () => ({
+      totalUnread,
+      unreadByConversation,
+      drawerMessageNotifications,
+      clearDrawerMessageNotification,
+      activeConversationId,
+      setActiveConversationId,
+      markConversationRead,
+      requestBrowserPermission,
+      browserPermission,
+      refreshUnreadCounts,
+    }),
+    [
+      totalUnread,
+      unreadByConversation,
+      drawerMessageNotifications,
+      clearDrawerMessageNotification,
+      activeConversationId,
+      markConversationRead,
+      requestBrowserPermission,
+      browserPermission,
+      refreshUnreadCounts,
+    ]
+  );
+
   return (
-    <RealtimeNotificationContext.Provider
-      value={{
-        totalUnread,
-        unreadByConversation,
-        drawerMessageNotifications,
-        clearDrawerMessageNotification,
-        activeConversationId,
-        setActiveConversationId,
-        markConversationRead,
-        requestBrowserPermission,
-        browserPermission,
-        refreshUnreadCounts,
-      }}
-    >
+    <RealtimeNotificationContext.Provider value={contextValue}>
       {children}
 
       {/* Floating In-App Toast Container */}

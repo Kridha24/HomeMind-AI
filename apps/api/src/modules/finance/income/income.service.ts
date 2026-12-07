@@ -1,12 +1,18 @@
 import { IncomeRepository } from './income.repository';
-import { invalidateHouseholdDashboard } from '../../../infrastructure/redis/redisClient';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../../../infrastructure/redis/redisClient';
 import { CreateIncomeDto, UpdateIncomeDto } from './income.types';
 import { canViewHouseholdFinancials, canViewOtherMemberFinancials } from '../../../utils/permissions';
 
 export class IncomeService {
   public static async getIncomes(householdId: string, userId: string, role: string) {
     const isRestricted = !canViewHouseholdFinancials(role);
-    return IncomeRepository.findMany(householdId, userId, isRestricted);
+    const cacheKey = buildCacheKey('incomes', householdId, isRestricted ? userId : 'all');
+    const cached = await redis.get<any>(cacheKey).catch(() => null);
+    if (cached) return cached;
+
+    const result = await IncomeRepository.findMany(householdId, userId, isRestricted);
+    await redis.set(cacheKey, result, 30).catch(() => {});
+    return result;
   }
 
   public static async createIncome(

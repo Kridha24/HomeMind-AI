@@ -1,12 +1,18 @@
 import { ExpenseRepository } from './expense.repository';
-import { invalidateHouseholdDashboard } from '../../../infrastructure/redis/redisClient';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../../../infrastructure/redis/redisClient';
 import { CreateExpenseDto, UpdateExpenseDto } from './expense.types';
 import { canViewHouseholdFinancials, canViewOtherMemberFinancials } from '../../../utils/permissions';
 
 export class ExpenseService {
   public static async getExpenses(householdId: string, userId: string, role: string) {
     const isRestricted = !canViewHouseholdFinancials(role);
-    return ExpenseRepository.findMany(householdId, userId, isRestricted);
+    const cacheKey = buildCacheKey('expenses', householdId, isRestricted ? userId : 'all');
+    const cached = await redis.get<any>(cacheKey).catch(() => null);
+    if (cached) return cached;
+
+    const result = await ExpenseRepository.findMany(householdId, userId, isRestricted);
+    await redis.set(cacheKey, result, 30).catch(() => {});
+    return result;
   }
 
   public static async createExpense(
