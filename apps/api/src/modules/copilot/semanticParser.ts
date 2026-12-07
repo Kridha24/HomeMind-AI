@@ -151,7 +151,9 @@ const GROCERY_LEXICON: Record<string, string> = {
 const GROCERY_CUES = /\b(grocery|groceries|kirana|ration|pantry|shopping list|khatam|out of stock|finished|chahiye|lana hai|lana|laana|le aana|mangwa|mangwana|stock)\b/i;
 const REMINDER_CUES = /\b(remind|reminder|yaad|mat bhoolna|bhoolna mat|todo|to-do|karna hai|karna h)\b/i;
 const QUERY_CUES = /\b(kitna|kitne|kitni|how much|how many|total|kya hai|batao|bata do|dikhao|show me|summary)\b|\?\s*$/i;
-const ACTION_CUES = /\b(add|save|record|note|likh|likho|kar do|karo|entry|daal)\b/i;
+const ACTION_CUES = /\b(add|save(?!\s+(?:electricity|money|water|energy|power|tax|time|paisa|paise|bijli|bill|bills))|record|note|likh|likho|kar do|karo|entry|daal)\b/i;
+// Advice / general knowledge questions must NEVER be misclassified as expenses/income just because they contain a number (e.g. "tell me 1 tip to save electricity")
+const ADVICE_OR_CHAT_CUES = /\b(tip|tips|idea|ideas|ways|advice|suggest|suggestion|recipe|recipes|how to|kaise kare|kaise karu|explain|tell me|give me|why|what is|what are|kya hota|save electricity|save money|benefit|benefits)\b/i;
 
 // Words that never belong in a title / item name.
 const STOPWORDS = new Set([
@@ -366,9 +368,14 @@ export class SemanticParser {
       }
     }
 
-    // (3) Groceries (no money amount, or an explicit list cue)
+    // (3) Groceries (no money amount, or an explicit list cue — never advice/how-to questions)
+    const isAdviceForGrocery =
+      ADVICE_OR_CHAT_CUES.test(lower) &&
+      !/\b(add|daal|daalo|dalo|khatam|out of stock|finished|lana|laana|mangwa)\b/i.test(lower);
+
     if (
       !proposal &&
+      !isAdviceForGrocery &&
       a.hasGroceryCue &&
       (a.amount === null || (/\b(grocery|list|kirana|ration)\b/.test(lower) && a.outScore === 0))
     ) {
@@ -379,7 +386,14 @@ export class SemanticParser {
     }
 
     // (4) Money: decide direction by concept scores, ask when genuinely ambiguous
-    if (!proposal && a.amount !== null && a.amount > 0) {
+    const hasExplicitCurrency = /(?:₹|rs\.?|inr|\$)\s*[\d,]+|[\d,]+\s*(?:₹|rs\.?|rupees|inr|k|hazaar|hazar|lakh)\b/i.test(normalized);
+    const hasTransactionSignal = hasExplicitCurrency || a.inScore >= 2 || a.outScore >= 2 || a.hasActionCue || Boolean(a.giver);
+    const isAdviceOrChat =
+      ADVICE_OR_CHAT_CUES.test(lower) &&
+      !hasExplicitCurrency &&
+      !/\b(add|record|log|likh|likho|daal|entry)\b/i.test(lower);
+
+    if (!proposal && !isAdviceOrChat && hasTransactionSignal && a.amount !== null && a.amount > 0) {
       const diff = a.inScore - a.outScore;
       const bidirectionalTopic = a.topic?.prior === 'both';
 
@@ -420,10 +434,10 @@ export class SemanticParser {
       console.warn('[COPILOT] semantic proposal rejected by schema');
       return null;
     }
-    return this.toAction(parsed.data);
+    return this.toAction(parsed.data, normalized);
   }
 
-  private static toAction(p: SemanticProposal): ExtractedAction {
+  private static toAction(p: SemanticProposal, normalized: string): ExtractedAction {
     switch (p.intent) {
       case 'createIncome':
         return {
@@ -460,7 +474,12 @@ export class SemanticParser {
       case 'getTasks':
         return { tool: 'getTasks', args: { status: 'PENDING' }, riskLevel: 'LOW', confidence: p.confidence };
       case 'getFinanceSummary':
-        return { tool: 'getFinanceSummary', args: { period: 'month' }, riskLevel: 'LOW', confidence: p.confidence };
+        return {
+          tool: 'getFinanceSummary',
+          args: IntentExtractor.parseMonthPeriod(normalized),
+          riskLevel: 'LOW',
+          confidence: p.confidence,
+        };
       case 'clarifyFinanceDirection':
       default: {
         const amt = p.amount as number;

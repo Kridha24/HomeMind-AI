@@ -237,19 +237,41 @@ export class CopilotService {
         }
       }
 
-      const summary = `User: ${ctx.userName}. Household: ${ctx.householdName}.
+      const monthlyHistoryStr =
+        ctx.monthlyHistory && ctx.monthlyHistory.length > 0
+          ? ctx.monthlyHistory
+              .map((m) => {
+                const topCats = Object.entries(m.categoryBreakdown)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 3)
+                  .map(([cat, amt]) => `${cat}: ${ctx.currencySymbol}${amt.toLocaleString('en-IN')}`)
+                  .join(', ');
+                const topItems = m.topExpenses
+                  .slice(0, 4)
+                  .map((e) => `${e.title} (${ctx.currencySymbol}${e.amount.toLocaleString('en-IN')})`)
+                  .join(', ');
+                return `• ${m.label} [${m.yearMonth}]: Expenses ${ctx.currencySymbol}${m.totalExpenses.toLocaleString('en-IN')} (${m.expenseCount} items), Income ${ctx.currencySymbol}${m.totalIncome.toLocaleString('en-IN')}, Net ${ctx.currencySymbol}${m.netSavings.toLocaleString('en-IN')}${topCats ? ` | Categories: ${topCats}` : ''}${topItems ? ` | Top Items: ${topItems}` : ''}`;
+              })
+              .join('\n')
+          : 'No historical months recorded yet';
+
+      const summary = `Today's Date: ${ctx.currentDateIso} (Current Month: ${ctx.currentMonthLabel} | Last Month: ${ctx.lastMonthLabel})
+User: ${ctx.userName}. Household: ${ctx.householdName}.
 Live Real-Time Household Financial Data:
-- Today's Total Spending: ${ctx.currencySymbol}${ctx.todayExpenses.toLocaleString()}
+- All-Time Total Spending: ${ctx.currencySymbol}${ctx.allTimeExpenses.toLocaleString('en-IN')} | All-Time Total Income: ${ctx.currencySymbol}${ctx.allTimeIncome.toLocaleString('en-IN')} | All-Time Net Balance: ${ctx.currencySymbol}${(ctx.allTimeIncome - ctx.allTimeExpenses).toLocaleString('en-IN')}
+- Today's Total Spending: ${ctx.currencySymbol}${ctx.todayExpenses.toLocaleString('en-IN')}
 - Today's Individual Expense Items:
 ${todayItemsStr}
-- Recent Expenses (Last 7 Days):
+- Recent Expenses (Latest 10 Entries):
 ${recentItemsStr}
-- This Week's Total Spending: ${ctx.currencySymbol}${ctx.thisWeekExpenses.toLocaleString()}
-- This Month's Total Spending: ${ctx.currencySymbol}${ctx.monthlyExpenses.toLocaleString()}
+- This Week's Total Spending: ${ctx.currencySymbol}${ctx.thisWeekExpenses.toLocaleString('en-IN')}
+- This Month (${ctx.currentMonthLabel}) Total Spending: ${ctx.currencySymbol}${ctx.monthlyExpenses.toLocaleString('en-IN')}
 - This Month's Spending by Category:
 ${catBreakdownStr}
-- Monthly Income: ${ctx.currencySymbol}${ctx.monthlyIncome.toLocaleString()}
-- Pending Bills: ${ctx.unpaidBills.length} unpaid (Total: ${ctx.currencySymbol}${ctx.unpaidBillsTotal.toLocaleString()})
+- This Month (${ctx.currentMonthLabel}) Income: ${ctx.currencySymbol}${ctx.monthlyIncome.toLocaleString('en-IN')}
+- Month-by-Month Historical Spending & Income (ALWAYS use these exact figures when asked about last month, October, November, or any specific month):
+${monthlyHistoryStr}
+- Pending Bills: ${ctx.unpaidBills.length} unpaid (Total: ${ctx.currencySymbol}${ctx.unpaidBillsTotal.toLocaleString('en-IN')})
 - Pending Tasks: ${ctx.pendingTasks.map((t) => t.title).join(', ') || 'None'}
 - Low Stock Groceries: ${ctx.lowStockGroceries.map((g) => `${g.name} (${g.quantity} ${g.unit})`).join(', ') || 'None'}
 Permanent Long-Term Memories & User Preferences:
@@ -310,6 +332,8 @@ ${memoriesStr}`;
         }
 
         return {
+          engine: 'gemini',
+          message: geminiRes.answer,
           answer: geminiRes.answer,
           threadId: activeThreadId || randomUUID(),
           actionsExecuted: geminiRes.toolCallsExecuted.map((t) => ({
@@ -321,7 +345,10 @@ ${memoriesStr}`;
           suggestions: geminiRes.suggestions,
           type: geminiRes.toolCallsExecuted.length > 0 ? 'action' : 'conversation',
           cards: [],
-          invalidatedDomains: geminiRes.toolCallsExecuted.length > 0 ? ['finance', 'dashboard', 'groceries'] : [],
+          invalidatedDomains:
+            geminiRes.toolCallsExecuted.length > 0
+              ? ['expenses', 'income', 'finance', 'bills', 'tasks', 'groceries', 'analytics', 'dashboard']
+              : [],
         };
       }
     }
@@ -712,6 +739,7 @@ ${memoriesStr}`;
 
     return {
       type: responseType,
+      engine: 'fallback',
       message: answer,
       threadId: activeThreadId || 'thread-active',
       answer,
@@ -816,6 +844,7 @@ ${memoriesStr}`;
 
     return {
       type: 'conversation',
+      engine: 'fallback',
       message: reply,
       threadId: activeThreadId || threadId || randomUUID(),
       answer: reply,

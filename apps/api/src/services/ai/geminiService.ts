@@ -6,11 +6,136 @@ export interface GeminiHouseholdChatResponse {
   answer: string;
   toolCallsExecuted: ToolResult[];
   suggestions: string[];
+  modelUsed?: string;
+}
+
+export interface GeminiDiagnosticStatus {
+  configured: boolean;
+  keyFormat: 'AQ' | 'AIza' | 'other' | 'missing';
+  keyLength: number;
+  cachedWorkingModel: string | null;
+  lastCall: {
+    state: 'untested' | 'ok' | 'error';
+    model?: string;
+    httpStatus?: number;
+    reason?: string;
+    updatedAt?: string;
+  };
+}
+
+const CANDIDATE_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-3.5-flash',
+];
+
+function extractGoogleErrorReason(rawText: string, httpStatus: number): string {
+  try {
+    const parsed = JSON.parse(rawText);
+    const status = parsed?.error?.status;
+    const msg = parsed?.error?.message;
+    if (status && msg) return `${status}: ${String(msg).slice(0, 140)}`;
+    if (status) return String(status);
+    if (msg) return String(msg).slice(0, 140);
+  } catch {
+    // non-JSON response
+  }
+  return `HTTP_${httpStatus}`;
 }
 
 export class GeminiService {
+  private static cachedWorkingModel: string | null = null;
+  private static lastCall: GeminiDiagnosticStatus['lastCall'] = { state: 'untested' };
+
   public static isConfigured(): boolean {
     return Boolean(config.geminiApiKey && config.geminiApiKey.trim().length > 10);
+  }
+
+  public static getDiagnosticSummary(): GeminiDiagnosticStatus {
+    const key = config.geminiApiKey || '';
+    let keyFormat: GeminiDiagnosticStatus['keyFormat'] = 'missing';
+    if (key.length > 0) {
+      if (key.startsWith('AQ.')) keyFormat = 'AQ';
+      else if (key.startsWith('AIza')) keyFormat = 'AIza';
+      else keyFormat = 'other';
+    }
+    return {
+      configured: this.isConfigured(),
+      keyFormat,
+      keyLength: key.length,
+      cachedWorkingModel: this.cachedWorkingModel,
+      lastCall: { ...this.lastCall },
+    };
+  }
+
+  /**
+   * Safe live connectivity probe (never returns secrets) for OWNER diagnostics.
+   */
+  public static async probeStatus(): Promise<
+    GeminiDiagnosticStatus & {
+      liveProbe: {
+        ok: boolean;
+        httpStatus?: number;
+        reason?: string;
+        availableFlashModels?: string[];
+        latencyMs: number;
+      };
+    }
+  > {
+    const base = this.getDiagnosticSummary();
+    const apiKey = config.geminiApiKey;
+    const t0 = Date.now();
+    if (!apiKey || apiKey.length <= 10) {
+      return {
+        ...base,
+        liveProbe: { ok: false, reason: 'GEMINI_API_KEY_MISSING', latencyMs: 0 },
+      };
+    }
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
+      const latencyMs = Date.now() - t0;
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        return {
+          ...base,
+          liveProbe: {
+            ok: false,
+            httpStatus: res.status,
+            reason: extractGoogleErrorReason(body, res.status),
+            latencyMs,
+          },
+        };
+      }
+      const data: any = await res.json().catch(() => ({}));
+      const models: string[] = Array.isArray(data?.models)
+        ? data.models
+            .map((m: any) => String(m?.name || '').replace(/^models\//, ''))
+            .filter((n: string) => /flash/i.test(n))
+            .slice(0, 15)
+        : [];
+      return {
+        ...base,
+        liveProbe: {
+          ok: true,
+          httpStatus: res.status,
+          availableFlashModels: models,
+          latencyMs,
+        },
+      };
+    } catch (err: any) {
+      return {
+        ...base,
+        liveProbe: {
+          ok: false,
+          reason: err?.name === 'TimeoutError' ? 'TIMEOUT' : String(err?.message || 'FETCH_ERROR').slice(0, 120),
+          latencyMs: Date.now() - t0,
+        },
+      };
+    }
   }
 
   /**
@@ -197,9 +322,12 @@ ${householdContextSummary || 'Active family household'}
     ];
 
     try {
-      // Prioritize low-latency models first (flash-lite responds in ~1.3s vs 6s+ timeout stalls)
-      const modelNames = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
+      // Put last known working model first to avoid wasted 404/429 round-trips across key tiers
+      const modelNames = this.cachedWorkingModel
+        ? [this.cachedWorkingModel, ...CANDIDATE_MODELS.filter((m) => m !== this.cachedWorkingModel)]
+        : CANDIDATE_MODELS;
       let res: Response | null = null;
+      let usedModel: string | undefined = undefined;
 
       const normalizedContents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
       const rawHistory = (history || []).filter((h) => h.text && h.text.trim().length > 0);
@@ -248,7 +376,7 @@ ${householdContextSummary || 'Active family household'}
 
       for (const model of modelNames) {
         try {
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
           const attempt = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -258,13 +386,43 @@ ${householdContextSummary || 'Active family household'}
 
           if (attempt.ok) {
             res = attempt;
+            usedModel = model;
+            this.cachedWorkingModel = model;
+            this.lastCall = {
+              state: 'ok',
+              model,
+              httpStatus: attempt.status,
+              updatedAt: new Date().toISOString(),
+            };
             break;
           } else {
-            const errPreview = (await attempt.text().catch(() => '')).slice(0, 220);
-            console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status} detail=${errPreview}`);
+            const errRaw = await attempt.text().catch(() => '');
+            const reason = extractGoogleErrorReason(errRaw, attempt.status);
+            this.lastCall = {
+              state: 'error',
+              model,
+              httpStatus: attempt.status,
+              reason,
+              updatedAt: new Date().toISOString(),
+            };
+            console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status} detail=${reason}`);
+            // Fail fast on invalid/revoked API key instead of wasting seconds retrying every model
+            if (
+              attempt.status === 403 ||
+              (attempt.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errRaw))
+            ) {
+              break;
+            }
           }
         } catch (fetchErr: any) {
-          console.warn(`[GeminiService] model ${model} fetch error: ${fetchErr?.message || fetchErr}`);
+          const reason = fetchErr?.name === 'TimeoutError' ? 'TIMEOUT' : String(fetchErr?.message || fetchErr).slice(0, 140);
+          this.lastCall = {
+            state: 'error',
+            model,
+            reason,
+            updatedAt: new Date().toISOString(),
+          };
+          console.warn(`[GeminiService] model ${model} fetch error: ${reason}`);
         }
       }
 
@@ -324,6 +482,7 @@ ${householdContextSummary || 'Active family household'}
       return {
         answer: initialAnswer || "Haanji! Main ready hoon. Aap mujhse ghar ke kharche, budgeting tips, domestic planning ya koi bhi sawal pooch sakte hain!",
         toolCallsExecuted,
+        modelUsed: usedModel,
         suggestions: [
           'Show my spending this month',
           'Show upcoming bills',

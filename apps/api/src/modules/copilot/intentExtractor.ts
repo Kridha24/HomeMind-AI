@@ -134,6 +134,81 @@ export class IntentExtractor {
   }
 
   /**
+   * Parse requested financial reporting period (e.g. "last month", "in october?", "october 2026", "all time")
+   */
+  public static parseMonthPeriod(text: string): {
+    period: 'month' | 'specific_month' | 'all_time';
+    year?: number;
+    month?: number;
+    label?: string;
+  } {
+    const lower = text.toLowerCase().trim();
+    const now = new Date();
+    const MONTH_NAMES = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+
+    if (/\b(all\s+time|all-time|overall|total\s+ever|ab\s+tak|poora\s+kharcha|pura\s+kharcha)\b/i.test(lower)) {
+      return { period: 'all_time', label: 'All-Time' };
+    }
+
+    if (/\b(last\s+month|previous\s+month|prev\s+month|pichle\s+mahine|pichla\s+mahina|pichle\s+month|guzre\s+mahine)\b/i.test(lower)) {
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      return {
+        period: 'specific_month',
+        year: prev.getFullYear(),
+        month: prev.getMonth(),
+        label: `${MONTH_NAMES[prev.getMonth()]} ${prev.getFullYear()}`,
+      };
+    }
+
+    const monthMap: Record<string, number> = {
+      jan: 0, january: 0,
+      feb: 1, february: 1,
+      mar: 2, march: 2,
+      apr: 3, april: 3,
+      may: 4,
+      jun: 5, june: 5,
+      jul: 6, july: 6,
+      aug: 7, august: 7,
+      sep: 8, sept: 8, september: 8,
+      oct: 9, october: 9,
+      nov: 10, november: 10,
+      dec: 11, december: 11,
+    };
+
+    const monthRegex =
+      /\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:month\s+)?(20\d{2}))?/i;
+    const mMatch = lower.match(monthRegex);
+    if (mMatch) {
+      const token = mMatch[1].toLowerCase();
+      // Avoid matching modal verb "may" unless clearly used as a month
+      const isModalMay =
+        token === 'may' &&
+        !/\b(in\s+may|for\s+may|of\s+may|may\s+month|may\s+20\d{2}|spend\s+may|spent\s+may)\b|^may\??$/i.test(lower);
+      if (!isModalMay && monthMap[token] !== undefined) {
+        const targetMonth = monthMap[token];
+        const explicitYear = mMatch[2] ? parseInt(mMatch[2], 10) : undefined;
+        const inferredYear = explicitYear ?? (targetMonth > now.getMonth() ? now.getFullYear() - 1 : now.getFullYear());
+        return {
+          period: 'specific_month',
+          year: inferredYear,
+          month: targetMonth,
+          label: `${MONTH_NAMES[targetMonth]} ${inferredYear}`,
+        };
+      }
+    }
+
+    return {
+      period: 'month',
+      year: now.getFullYear(),
+      month: now.getMonth(),
+      label: `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`,
+    };
+  }
+
+  /**
    * Split Multi-Action Sentences
    * Handles: "Milk grocery me add karo aur kal electricity bill pay karne ka task bana do"
    */
@@ -318,26 +393,43 @@ export class IntentExtractor {
       };
     }
 
-    // Finance Queries: e.g. "How much did I spend this month?", "is month kitna kharcha hua?", "spending summary"
+    // Finance Queries: e.g. "How much did I spend this month?", "how much i spend last month?", "in october?", "how much i spend october month?"
+    const isShortMonthFollowUp =
+      /^(?:and|aur|in|for|what\s+about|how\s+about|about)?\s*(?:last\s+month|pichle\s+mahine|this\s+month|all\s+time|overall|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s+(?:month|20\d{2}))?\s*\??$/i.test(
+        lower
+      );
+
     if (
+      isShortMonthFollowUp ||
       lower.includes('kitna kharcha') ||
       lower.includes('kitna expense') ||
       lower.includes('kitna kharch') ||
+      lower.includes('kitna spend') ||
       lower.includes('spending summary') ||
       lower.includes('how much spent') ||
       lower.includes('how much did i spend') ||
+      lower.includes('how much i spend') ||
+      lower.includes('how much i spent') ||
+      lower.includes('how much have i spent') ||
       lower.includes('how much did we spend') ||
+      lower.includes('how much we spend') ||
       lower.includes('expenses this month') ||
+      lower.includes('expenses last month') ||
       lower.includes('monthly spending') ||
       lower.includes('total spend') ||
       lower.includes('total spending') ||
+      lower.includes('total expense') ||
       lower.includes('kharcha kitna') ||
       lower.includes('expense kitna') ||
-      lower.includes('household summary')
+      lower.includes('household summary') ||
+      (/\b(spend|spent|spending|expense|expenses|kharch|kharcha)\b/i.test(lower) &&
+        /\b(last\s+month|pichle\s+mahine|january|february|march|april|june|july|august|september|october|november|december|oct|nov|dec|sept|sep|aug|all\s+time|overall)\b/i.test(lower) &&
+        !this.parseAmount(raw))
     ) {
+      const periodInfo = this.parseMonthPeriod(raw);
       return {
         tool: 'getFinanceSummary',
-        args: { period: 'month' },
+        args: periodInfo,
         riskLevel: 'LOW',
         confidence: 0.95,
       };
@@ -675,13 +767,19 @@ export class IntentExtractor {
     // =========================================================================
     // 7. GROCERIES: "Milk grocery list me add karo" / "milk bread aur eggs add karo"
     // =========================================================================
+    const isAdviceOrQuestion =
+      /\b(tip|tips|idea|ideas|ways\s+to|how\s+to|advice|suggest|recipe|recipes|explain|why|save\s+money|save\s+electricity)\b/i.test(
+        lower
+      ) && !/\b(add|daal|daalo|dalo|khatam|buy|get|lana|laana|mangwa)\b/i.test(lower);
+
     if (
-      lower.includes('grocery') ||
-      lower.includes('groceries') ||
-      lower.includes('shopping list') ||
-      lower.includes('pantry') ||
-      lower.includes('ration') ||
-      (lower.includes('add') && (lower.includes('milk') || lower.includes('bread') || lower.includes('eggs') || lower.includes('doodh')))
+      !isAdviceOrQuestion &&
+      (lower.includes('grocery') ||
+        lower.includes('groceries') ||
+        lower.includes('shopping list') ||
+        lower.includes('pantry') ||
+        lower.includes('ration') ||
+        (lower.includes('add') && (lower.includes('milk') || lower.includes('bread') || lower.includes('eggs') || lower.includes('doodh'))))
     ) {
       // Check query list
       if (lower.includes('list dikhao') || lower.includes('show shopping') || lower.includes('what to buy') || lower.includes('low stock')) {
@@ -786,7 +884,7 @@ export class IntentExtractor {
     ) {
       return {
         tool: 'getFinanceSummary',
-        args: { period: 'month' },
+        args: this.parseMonthPeriod(raw),
         riskLevel: 'LOW',
         confidence: 0.95,
       };

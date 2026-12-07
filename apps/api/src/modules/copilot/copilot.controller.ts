@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../../middleware/auth';
 import { CopilotService } from './copilot.service';
+import { GeminiService } from '../../services/ai/geminiService';
 import { prisma } from '../../repositories/db';
 
 export class CopilotController {
@@ -84,6 +85,19 @@ export class CopilotController {
     } catch (err: any) {
       console.error('[CopilotController.getActionHistory] Error:', err);
       return res.status(500).json({ error: 'Failed to retrieve action history' });
+    }
+  }
+
+  public static async getStatus(req: AuthenticatedRequest, res: Response) {
+    try {
+      const probe = req.query.probe === 'true';
+      const status = probe
+        ? await GeminiService.probeStatus()
+        : GeminiService.getDiagnosticSummary();
+      return res.json({ gemini: status });
+    } catch (err: any) {
+      console.error('[CopilotController.getStatus] Error:', err);
+      return res.status(500).json({ error: 'Failed to retrieve Copilot status' });
     }
   }
 }

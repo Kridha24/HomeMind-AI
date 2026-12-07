@@ -24,5 +24,10 @@ router.get(
   authorize(['OWNER', 'CO-OWNER', 'ADMIN']),
   CopilotController.getActionHistory
 );
+router.get(
+  '/status',
+  authorize(['OWNER']),
+  CopilotController.getStatus
+);
 
 export { router as copilotRouter };

@@ -2,16 +2,34 @@ import { prisma } from '../../../repositories/db';
 import { canViewHouseholdFinancials } from '../../../utils/permissions';
 import { redis, buildCacheKey } from '../../../infrastructure/redis/redisClient';
 
+export interface MonthlyFinancialSnapshot {
+  yearMonth: string;
+  label: string;
+  totalExpenses: number;
+  expenseCount: number;
+  totalIncome: number;
+  incomeCount: number;
+  netSavings: number;
+  categoryBreakdown: Record<string, number>;
+  topExpenses: Array<{ title: string; amount: number; category: string; date: string }>;
+}
+
 export interface HouseholdAIContext {
   userName: string;
   householdName: string;
   currencySymbol: string;
   currencyCode: string;
+  currentDateIso: string;
+  currentMonthLabel: string;
+  lastMonthLabel: string;
   todayExpenses: number;
   thisWeekExpenses: number;
   monthlyIncome: number;
   monthlyExpenses: number;
   monthlySavings: number;
+  allTimeExpenses: number;
+  allTimeIncome: number;
+  monthlyHistory: MonthlyFinancialSnapshot[];
   unpaidBillsTotal: number;
   unpaidBills: Array<{ title: string; amount: number; dueDate: string; category: string }>;
   pendingTasks: Array<{ id: string; title: string; priority: string; dueDate: string }>;
@@ -129,6 +147,91 @@ export class ContextManager {
         monthlyCategoryBreakdown[e.category] = (monthlyCategoryBreakdown[e.category] || 0) + e.amount;
       });
 
+    const allTimeExpenses = expenses.reduce((acc, curr) => acc + curr.amount, 0);
+    const allTimeIncome = incomes.reduce((acc, curr) => acc + curr.amount, 0);
+
+    // Group historical expenses and incomes by YYYY-MM (reuses already-fetched rows, zero extra DB queries)
+    const MONTH_NAMES = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const currentMonthLabel = `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`;
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastMonthLabel = `${MONTH_NAMES[prevMonthDate.getMonth()]} ${prevMonthDate.getFullYear()}`;
+
+    const monthBucketMap = new Map<
+      string,
+      {
+        yearMonth: string;
+        label: string;
+        totalExpenses: number;
+        expenseCount: number;
+        totalIncome: number;
+        incomeCount: number;
+        categoryBreakdown: Record<string, number>;
+        items: Array<{ title: string; amount: number; category: string; date: string }>;
+      }
+    >();
+
+    const ensureBucket = (d: Date) => {
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const ym = `${y}-${String(m + 1).padStart(2, '0')}`;
+      let b = monthBucketMap.get(ym);
+      if (!b) {
+        b = {
+          yearMonth: ym,
+          label: `${MONTH_NAMES[m]} ${y}`,
+          totalExpenses: 0,
+          expenseCount: 0,
+          totalIncome: 0,
+          incomeCount: 0,
+          categoryBreakdown: {},
+          items: [],
+        };
+        monthBucketMap.set(ym, b);
+      }
+      return b;
+    };
+
+    for (const e of expenses) {
+      const d = new Date(e.date);
+      const b = ensureBucket(d);
+      b.totalExpenses += e.amount;
+      b.expenseCount += 1;
+      b.categoryBreakdown[e.category] = (b.categoryBreakdown[e.category] || 0) + e.amount;
+      b.items.push({
+        title: e.title,
+        amount: e.amount,
+        category: e.category,
+        date: d.toISOString().split('T')[0],
+      });
+    }
+
+    for (const inc of incomes) {
+      const d = new Date(inc.date);
+      const b = ensureBucket(d);
+      b.totalIncome += inc.amount;
+      b.incomeCount += 1;
+    }
+
+    const monthlyHistory: MonthlyFinancialSnapshot[] = Array.from(monthBucketMap.values())
+      .sort((a, b) => b.yearMonth.localeCompare(a.yearMonth))
+      .slice(0, 12)
+      .map((b) => ({
+        yearMonth: b.yearMonth,
+        label: b.label,
+        totalExpenses: b.totalExpenses,
+        expenseCount: b.expenseCount,
+        totalIncome: b.totalIncome,
+        incomeCount: b.incomeCount,
+        netSavings: b.totalIncome - b.totalExpenses,
+        categoryBreakdown: b.categoryBreakdown,
+        topExpenses: b.items
+          .sort((a, c) => c.amount - a.amount)
+          .slice(0, 5),
+      }));
+
     const recentExpenses = expenses
       .slice()
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -145,11 +248,17 @@ export class ContextManager {
       householdName: household?.name || 'HomeMind Household',
       currencySymbol,
       currencyCode,
+      currentDateIso: now.toISOString().split('T')[0],
+      currentMonthLabel,
+      lastMonthLabel,
       todayExpenses,
       thisWeekExpenses,
       monthlyIncome,
       monthlyExpenses,
       monthlySavings: monthlyIncome - monthlyExpenses,
+      allTimeExpenses,
+      allTimeIncome,
+      monthlyHistory,
       unpaidBillsTotal,
       unpaidBills: unpaidBills.map((b) => ({
         title: b.title,

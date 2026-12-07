@@ -90,6 +90,7 @@ export interface CopilotProcessRequest {
 
 export interface CopilotResponse {
   type?: 'action' | 'query' | 'clarification' | 'conversation';
+  engine?: 'gemini' | 'fallback';
   message?: string;
   threadId: string;
   answer: string;

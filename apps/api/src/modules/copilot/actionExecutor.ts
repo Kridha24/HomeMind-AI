@@ -680,6 +680,22 @@ export class ActionExecutor {
         case 'getFinanceSummary': {
           const now = new Date();
           const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+          const requestedPeriod = args.period as 'month' | 'specific_month' | 'all_time' | undefined;
+          const isSpecificMonth =
+            requestedPeriod === 'specific_month' &&
+            typeof args.year === 'number' &&
+            typeof args.month === 'number';
+          const isAllTime = requestedPeriod === 'all_time';
+
+          const rangeStart = isSpecificMonth ? new Date(args.year, args.month, 1) : startOfMonth;
+          const rangeEnd = isSpecificMonth ? new Date(args.year, args.month + 1, 1) : null;
+          const periodLabel = args.label || (isAllTime ? 'All-Time' : 'This Month');
+
+          const matchesRange = (d: Date) => {
+            if (isAllTime) return true;
+            if (isSpecificMonth && rangeEnd) return d >= rangeStart && d < rangeEnd;
+            return d >= startOfMonth;
+          };
 
           // 1. If querying specific member's income: e.g. "Rahul ki income kitni hai?" (Part 14)
           if (args.targetMemberName) {
@@ -714,21 +730,22 @@ export class ActionExecutor {
             ]);
 
             const memberMonthlyExpenses = memberExpenses
-              .filter((e) => new Date(e.date) >= startOfMonth)
+              .filter((e) => matchesRange(new Date(e.date)))
               .reduce((acc, curr) => acc + curr.amount, 0);
 
             const memberMonthlyIncome = memberIncomes
-              .filter((i) => new Date(i.date) >= startOfMonth)
+              .filter((i) => matchesRange(new Date(i.date)))
               .reduce((acc, curr) => acc + curr.amount, 0);
 
             return {
               tool: toolName,
               success: true,
-              message: `${targetUser.name}'s finances this month: Income ${fmt(memberMonthlyIncome)}, Expenses ${fmt(memberMonthlyExpenses)}, Net ${fmt((memberMonthlyIncome - memberMonthlyExpenses))}.`,
+              message: `${targetUser.name}'s finances (${periodLabel}): Income ${fmt(memberMonthlyIncome)}, Expenses ${fmt(memberMonthlyExpenses)}, Net ${fmt((memberMonthlyIncome - memberMonthlyExpenses))}.`,
               data: {
                 isTargetMember: true,
                 memberId: targetUser.id,
                 memberName: targetUser.name,
+                periodLabel,
                 monthlyIncome: memberMonthlyIncome,
                 monthlyExpenses: memberMonthlyExpenses,
                 netSavings: memberMonthlyIncome - memberMonthlyExpenses,
@@ -746,19 +763,20 @@ export class ActionExecutor {
             ]);
 
             const myMonthlyExpenses = personalExpenses
-              .filter((e) => new Date(e.date) >= startOfMonth)
+              .filter((e) => matchesRange(new Date(e.date)))
               .reduce((acc, curr) => acc + curr.amount, 0);
 
             const myMonthlyIncome = personalIncomes
-              .filter((i) => new Date(i.date) >= startOfMonth)
+              .filter((i) => matchesRange(new Date(i.date)))
               .reduce((acc, curr) => acc + curr.amount, 0);
 
             return {
               tool: toolName,
               success: true,
-              message: `Your personal finances this month: Income ${fmt(myMonthlyIncome)}, Expenses ${fmt(myMonthlyExpenses)}, Net Savings ${fmt((myMonthlyIncome - myMonthlyExpenses))}. (Household financial aggregates are private to Owner and Co-Owner).`,
+              message: `Your personal finances (${periodLabel}): Income ${fmt(myMonthlyIncome)}, Expenses ${fmt(myMonthlyExpenses)}, Net Savings ${fmt((myMonthlyIncome - myMonthlyExpenses))}. (Household financial aggregates are private to Owner and Co-Owner).`,
               data: {
                 isPersonal: true,
+                periodLabel,
                 monthlyIncome: myMonthlyIncome,
                 monthlyExpenses: myMonthlyExpenses,
                 netSavings: myMonthlyIncome - myMonthlyExpenses,
@@ -771,6 +789,44 @@ export class ActionExecutor {
             prisma.income.findMany({ where: { householdId, softDelete: false } }),
             prisma.bill.findMany({ where: { householdId, softDelete: false } }),
           ]);
+
+          // Specific historical month or all-time summary
+          if (isSpecificMonth || isAllTime) {
+            const matchedExpenses = expenses.filter((e) => matchesRange(new Date(e.date)));
+            const matchedIncomes = incomes.filter((i) => matchesRange(new Date(i.date)));
+            const periodExpensesTotal = matchedExpenses.reduce((acc, curr) => acc + curr.amount, 0);
+            const periodIncomeTotal = matchedIncomes.reduce((acc, curr) => acc + curr.amount, 0);
+            const net = periodIncomeTotal - periodExpensesTotal;
+
+            const catTotals: Record<string, number> = {};
+            for (const e of matchedExpenses) {
+              catTotals[e.category || 'General'] = (catTotals[e.category || 'General'] || 0) + e.amount;
+            }
+            const topCats = Object.entries(catTotals)
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 3)
+              .map(([c, a]) => `${c} (${fmt(a)})`)
+              .join(', ');
+
+            return {
+              tool: toolName,
+              success: true,
+              message:
+                `Here is your household financial summary for **${periodLabel}**:\n` +
+                `• **Expenses:** ${fmt(periodExpensesTotal)} (${matchedExpenses.length} ${matchedExpenses.length === 1 ? 'entry' : 'entries'})\n` +
+                `• **Income:** ${fmt(periodIncomeTotal)}\n` +
+                `• **Net Savings:** ${fmt(net)}` +
+                (topCats ? `\n• **Top Categories:** ${topCats}` : ''),
+              data: {
+                periodLabel,
+                periodExpenses: periodExpensesTotal,
+                expenseCount: matchedExpenses.length,
+                periodIncome: periodIncomeTotal,
+                netSavings: net,
+                categoryBreakdown: catTotals,
+              },
+            };
+          }
 
           const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
           const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
