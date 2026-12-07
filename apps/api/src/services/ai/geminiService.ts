@@ -32,6 +32,12 @@ const CANDIDATE_MODELS = [
   'gemini-3.5-flash',
 ];
 
+const VERTEX_EXPRESS_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+];
+
 function extractGoogleErrorReason(rawText: string, httpStatus: number): string {
   try {
     const parsed = JSON.parse(rawText);
@@ -48,6 +54,8 @@ function extractGoogleErrorReason(rawText: string, httpStatus: number): string {
 
 export class GeminiService {
   private static cachedWorkingModel: string | null = null;
+  private static cachedEndpointMode: 'generativelanguage' | 'vertex' = 'generativelanguage';
+  private static regionBlockedUntil = 0;
   private static lastCall: GeminiDiagnosticStatus['lastCall'] = { state: 'untested' };
 
   public static isConfigured(): boolean {
@@ -374,55 +382,142 @@ ${householdContextSummary || 'Active family household'}
         },
       };
 
-      for (const model of modelNames) {
-        try {
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const attempt = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody),
-            signal: AbortSignal.timeout(8000),
-          });
+      // Short circuit-breaker when both endpoints recently returned hard region/API errors (prevents 4-5s stalls per message)
+      if (this.regionBlockedUntil > Date.now()) {
+        return null;
+      }
 
-          if (attempt.ok) {
-            res = attempt;
-            usedModel = model;
-            this.cachedWorkingModel = model;
+      const tryVertexExpress = async (): Promise<{ attempt: Response; model: string } | null> => {
+        for (const vModel of VERTEX_EXPRESS_MODELS) {
+          try {
+            const vEndpoint = `https://aiplatform.googleapis.com/v1/publishers/google/models/${vModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const vAttempt = await fetch(vEndpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(requestBody),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (vAttempt.ok) {
+              return { attempt: vAttempt, model: vModel };
+            }
+            const vErrRaw = await vAttempt.text().catch(() => '');
+            const vReason = extractGoogleErrorReason(vErrRaw, vAttempt.status);
             this.lastCall = {
-              state: 'ok',
-              model,
-              httpStatus: attempt.status,
+              state: 'error',
+              model: `vertex:${vModel}`,
+              httpStatus: vAttempt.status,
+              reason: vReason,
               updatedAt: new Date().toISOString(),
             };
-            break;
-          } else {
-            const errRaw = await attempt.text().catch(() => '');
-            const reason = extractGoogleErrorReason(errRaw, attempt.status);
+            console.warn(`[GeminiService] vertex model ${vModel} failed status=${vAttempt.status} detail=${vReason}`);
+            if (vAttempt.status === 403 || vAttempt.status === 400) {
+              break;
+            }
+          } catch (vErr: any) {
+            console.warn(`[GeminiService] vertex model ${vModel} fetch error: ${vErr?.message || vErr}`);
+          }
+        }
+        return null;
+      };
+
+      // If Vertex Express already succeeded earlier, call it directly first
+      if (this.cachedEndpointMode === 'vertex') {
+        const vHit = await tryVertexExpress();
+        if (vHit) {
+          res = vHit.attempt;
+          usedModel = `vertex:${vHit.model}`;
+          this.cachedWorkingModel = vHit.model;
+          this.lastCall = {
+            state: 'ok',
+            model: usedModel,
+            httpStatus: vHit.attempt.status,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
+
+      if (!res) {
+        let hitRegionBlock = false;
+        for (const model of modelNames) {
+          try {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const attempt = await fetch(endpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(requestBody),
+              signal: AbortSignal.timeout(8000),
+            });
+
+            if (attempt.ok) {
+              res = attempt;
+              usedModel = model;
+              this.cachedWorkingModel = model;
+              this.cachedEndpointMode = 'generativelanguage';
+              this.regionBlockedUntil = 0;
+              this.lastCall = {
+                state: 'ok',
+                model,
+                httpStatus: attempt.status,
+                updatedAt: new Date().toISOString(),
+              };
+              break;
+            } else {
+              const errRaw = await attempt.text().catch(() => '');
+              const reason = extractGoogleErrorReason(errRaw, attempt.status);
+              this.lastCall = {
+                state: 'error',
+                model,
+                httpStatus: attempt.status,
+                reason,
+                updatedAt: new Date().toISOString(),
+              };
+              console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status} detail=${reason}`);
+              const isRegionBlocked =
+                attempt.status === 400 && /FAILED_PRECONDITION|location is not supported/i.test(errRaw);
+              if (isRegionBlocked) {
+                hitRegionBlock = true;
+                break;
+              }
+              // Fail fast on invalid/revoked API key instead of wasting seconds retrying every model
+              if (
+                attempt.status === 403 ||
+                (attempt.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errRaw))
+              ) {
+                this.regionBlockedUntil = Date.now() + 60_000;
+                break;
+              }
+            }
+          } catch (fetchErr: any) {
+            const reason = fetchErr?.name === 'TimeoutError' ? 'TIMEOUT' : String(fetchErr?.message || fetchErr).slice(0, 140);
             this.lastCall = {
               state: 'error',
               model,
-              httpStatus: attempt.status,
               reason,
               updatedAt: new Date().toISOString(),
             };
-            console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status} detail=${reason}`);
-            // Fail fast on invalid/revoked API key instead of wasting seconds retrying every model
-            if (
-              attempt.status === 403 ||
-              (attempt.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errRaw))
-            ) {
-              break;
-            }
+            console.warn(`[GeminiService] model ${model} fetch error: ${reason}`);
           }
-        } catch (fetchErr: any) {
-          const reason = fetchErr?.name === 'TimeoutError' ? 'TIMEOUT' : String(fetchErr?.message || fetchErr).slice(0, 140);
-          this.lastCall = {
-            state: 'error',
-            model,
-            reason,
-            updatedAt: new Date().toISOString(),
-          };
-          console.warn(`[GeminiService] model ${model} fetch error: ${reason}`);
+        }
+
+        // If consumer endpoint is geo-blocked on this host IP, try official Vertex AI Express endpoint for AQ. keys
+        if (!res && hitRegionBlock) {
+          const vHit = await tryVertexExpress();
+          if (vHit) {
+            res = vHit.attempt;
+            usedModel = `vertex:${vHit.model}`;
+            this.cachedWorkingModel = vHit.model;
+            this.cachedEndpointMode = 'vertex';
+            this.regionBlockedUntil = 0;
+            this.lastCall = {
+              state: 'ok',
+              model: usedModel,
+              httpStatus: vHit.attempt.status,
+              updatedAt: new Date().toISOString(),
+            };
+          } else {
+            // Pause retries for 90s so fallback stays instant (<300ms) while user enables Vertex AI or moves region
+            this.regionBlockedUntil = Date.now() + 90_000;
+          }
         }
       }
 
