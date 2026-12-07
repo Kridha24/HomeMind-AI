@@ -1,4 +1,4 @@
-import { randomUUID, createHmac } from 'crypto';
+import { randomUUID, createHmac, timingSafeEqual } from 'crypto';
 import path from 'path';
 import fs from 'fs';
 
@@ -61,8 +61,8 @@ export class LocalStorageProvider implements StorageProvider {
 
   async createUploadUrl(key: string, contentType: string, expiresInSec: number): Promise<SignedUploadDescriptor> {
     const expiresAt = Date.now() + expiresInSec * 1000;
-    const signature = createHmac('sha256', this.secret).update(`${key}:${expiresAt}`).digest('hex');
-    const baseUrl = process.env.API_BASE_URL || 'http://localhost:5000';
+    const signature = createHmac('sha256', this.secret).update(`upload:${key}:${expiresAt}`).digest('hex');
+    const baseUrl = process.env.API_BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
     const uploadUrl = `${baseUrl}/api/v1/storage/local-upload?key=${encodeURIComponent(key)}&expires=${expiresAt}&sig=${signature}`;
 
     return {
@@ -78,8 +78,8 @@ export class LocalStorageProvider implements StorageProvider {
 
   async createDownloadUrl(key: string, expiresInSec: number): Promise<string> {
     const expiresAt = Date.now() + expiresInSec * 1000;
-    const signature = createHmac('sha256', this.secret).update(`${key}:${expiresAt}`).digest('hex');
-    const baseUrl = process.env.API_BASE_URL || 'http://localhost:5000';
+    const signature = createHmac('sha256', this.secret).update(`download:${key}:${expiresAt}`).digest('hex');
+    const baseUrl = process.env.API_BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
     return `${baseUrl}/api/v1/storage/local-download?key=${encodeURIComponent(key)}&expires=${expiresAt}&sig=${signature}`;
   }
 
@@ -101,13 +101,28 @@ export class LocalStorageProvider implements StorageProvider {
     };
   }
 
-  verifySignature(key: string, expires: number, signature: string): boolean {
-    if (Date.now() > expires) return false;
-    const expected = createHmac('sha256', this.secret).update(`${key}:${expires}`).digest('hex');
-    return expected === signature;
+  verifySignature(key: string, expires: number, signature: string, scope: 'upload' | 'download' = 'download'): boolean {
+    if (Date.now() > expires || !signature) return false;
+    const expectedScoped = createHmac('sha256', this.secret).update(`${scope}:${key}:${expires}`).digest('hex');
+    const expectedLegacy = createHmac('sha256', this.secret).update(`${key}:${expires}`).digest('hex');
+    const sigBuf = Buffer.from(signature);
+    for (const candidate of [expectedScoped, expectedLegacy]) {
+      const candBuf = Buffer.from(candidate);
+      if (sigBuf.length === candBuf.length && timingSafeEqual(sigBuf, candBuf)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   getFilePath(key: string): string {
+    if (!key || key.includes('\0') || key.includes('\\')) {
+      throw new Error('Access denied: Invalid object key');
+    }
+    const segments = key.split('/');
+    if (segments.some((s) => s === '..' || s === '.')) {
+      throw new Error('Access denied: Invalid object key path traversal');
+    }
     const normalizedKey = key.replace(/\\/g, '/');
     const resolvedBase = path.resolve(this.baseDir);
     const resolvedPath = path.resolve(this.baseDir, normalizedKey);
@@ -166,6 +181,12 @@ export class ObjectStorageService {
     const ext = path.extname(intent.fileName).toLowerCase();
     if (!ALLOWED_EXTENSIONS.has(ext)) {
       throw new Error(`File extension '${ext}' is not permitted`);
+    }
+
+    // 3b. Category Allowlist Validation (prevents directory traversal via category)
+    const allowedCategories = new Set(['receipts', 'avatars', 'appliances', 'documents', 'reports']);
+    if (!allowedCategories.has(intent.category)) {
+      throw new Error(`Storage category '${intent.category}' is not permitted`);
     }
 
     // 4. Generate Random UUID Object Key (never trust client filename directly)

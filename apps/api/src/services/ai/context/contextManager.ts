@@ -1,4 +1,5 @@
 import { prisma } from '../../../repositories/db';
+import { canViewHouseholdFinancials } from '../../../utils/permissions';
 
 export interface HouseholdAIContext {
   userName: string;
@@ -39,11 +40,17 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 export class ContextManager {
-  static async getHouseholdContext(householdId: string, userId: string): Promise<HouseholdAIContext> {
+  static async getHouseholdContext(
+    householdId: string,
+    userId: string,
+    userRole: string = 'OWNER'
+  ): Promise<HouseholdAIContext> {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const isFinancialOwner = canViewHouseholdFinancials(userRole);
+    const isGuest = userRole === 'GUEST';
 
     const [
       user,
@@ -62,13 +69,23 @@ export class ContextManager {
       prisma.user.findUnique({ where: { id: userId } }),
       prisma.household.findUnique({ where: { id: householdId } }),
       prisma.setting.findFirst({ where: { householdId, softDelete: false } }),
-      prisma.expense.findMany({ where: { householdId, softDelete: false } }),
-      prisma.income.findMany({ where: { householdId, softDelete: false } }),
-      prisma.bill.findMany({ where: { householdId, softDelete: false } }),
+      isGuest
+        ? Promise.resolve([])
+        : prisma.expense.findMany({
+            where: isFinancialOwner
+              ? { householdId, softDelete: false }
+              : { householdId, userId, softDelete: false },
+          }),
+      isFinancialOwner
+        ? prisma.income.findMany({ where: { householdId, softDelete: false } })
+        : Promise.resolve([]),
+      isGuest
+        ? Promise.resolve([])
+        : prisma.bill.findMany({ where: { householdId, softDelete: false } }),
       prisma.groceryItem.findMany({ where: { householdId, softDelete: false } }),
       prisma.task.findMany({ where: { householdId, softDelete: false, status: 'PENDING' }, orderBy: { dueDate: 'asc' } }),
       prisma.user.findMany({ where: { householdId, isActive: true }, select: { name: true, role: true } }),
-      prisma.aIMemory.findMany({ where: { householdId, isActive: true }, select: { type: true, content: true } }),
+      prisma.aIMemory.findMany({ where: { householdId, userId, isActive: true }, select: { type: true, content: true } }),
       prisma.appliance.count({ where: { householdId, softDelete: false } }),
       prisma.medicine.count({ where: { householdId, softDelete: false } }),
     ]);

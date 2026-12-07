@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -22,26 +22,33 @@ import { AddApplianceModal } from './components/common/AddApplianceModal';
 import { AddMedicineModal } from './components/common/AddMedicineModal';
 import { PermissionsOnboardingModal } from './components/common/PermissionsOnboardingModal';
 
-// Pages
+// Eager core pages (needed immediately on boot)
 import { Dashboard } from './pages/Dashboard';
-import { Income } from './pages/Income';
-import { Expenses } from './pages/Expenses';
-import { Bills } from './pages/Bills';
-import { Inventory } from './pages/Inventory';
-import { Groceries } from './pages/Groceries';
-import { PantryVision } from './pages/PantryVision';
-import { Appliances } from './pages/Appliances';
-import { Medicines } from './pages/Medicines';
-import { Tasks } from './pages/Tasks';
-import { FamilyWorkspace } from './pages/FamilyWorkspace';
-import { Analytics } from './pages/Analytics';
-import { Reports } from './pages/Reports';
-import { Profile } from './pages/Profile';
-import { Settings } from './pages/Settings';
-import { UserManual } from './pages/UserManual';
-import { PrivacyPolicy } from './pages/PrivacyPolicy';
-import { TermsOfService } from './pages/TermsOfService';
 import { Login } from './pages/Auth/Login';
+
+// Route-level code splitting (cuts initial 1.76MB monolith bundle dramatically)
+const Income = lazy(() => import('./pages/Income').then((m) => ({ default: m.Income })));
+const Expenses = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.Expenses })));
+const Bills = lazy(() => import('./pages/Bills').then((m) => ({ default: m.Bills })));
+const Inventory = lazy(() => import('./pages/Inventory').then((m) => ({ default: m.Inventory })));
+const Groceries = lazy(() => import('./pages/Groceries').then((m) => ({ default: m.Groceries })));
+const PantryVision = lazy(() => import('./pages/PantryVision').then((m) => ({ default: m.PantryVision })));
+const Appliances = lazy(() => import('./pages/Appliances').then((m) => ({ default: m.Appliances })));
+const Medicines = lazy(() => import('./pages/Medicines').then((m) => ({ default: m.Medicines })));
+const Tasks = lazy(() => import('./pages/Tasks').then((m) => ({ default: m.Tasks })));
+const FamilyWorkspace = lazy(() => import('./pages/FamilyWorkspace').then((m) => ({ default: m.FamilyWorkspace })));
+const Analytics = lazy(() => import('./pages/Analytics').then((m) => ({ default: m.Analytics })));
+const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
+const UserManual = lazy(() => import('./pages/UserManual').then((m) => ({ default: m.UserManual })));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })));
+const TermsOfService = lazy(() => import('./pages/TermsOfService').then((m) => ({ default: m.TermsOfService })));
+
+const RouteFallback: React.FC = () => (
+  <div className="min-h-[55vh] flex items-center justify-center">
+    <div className="w-7 h-7 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 import { useAuthStore } from './stores/useAuthStore';
 import { useSettingStore } from './stores/useSettingStore';
 import { useCallStore } from './stores/useCallStore';
@@ -367,30 +374,32 @@ function AppShell() {
               : 'pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
           }`}
         >
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/income" element={<Income />} />
-            <Route path="/finance" element={<Navigate to="/income" replace />} />
-            <Route path="/expenses" element={<Expenses />} />
-            <Route path="/transactions" element={<Expenses />} />
-            <Route path="/bills" element={<Bills />} />
-            <Route path="/groceries" element={<Groceries />} />
-            <Route path="/inventory" element={<Inventory />} />
-            <Route path="/pantry-vision" element={<PantryVision />} />
-            <Route path="/appliances" element={<Appliances />} />
-            <Route path="/medicines" element={<Medicines />} />
-            <Route path="/tasks" element={<Tasks />} />
-            <Route path="/family" element={<FamilyWorkspace />} />
-            <Route path="/sustainability" element={<Navigate to="/" replace />} />
-            <Route path="/analytics" element={<Analytics />} />
-            <Route path="/reports" element={<Reports />} />
-            <Route path="/profile" element={<Navigate to="/settings?tab=profile" replace />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="/manual" element={<UserManual />} />
-            <Route path="/privacy" element={<PrivacyPolicy />} />
-            <Route path="/terms" element={<TermsOfService />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/income" element={<Income />} />
+              <Route path="/finance" element={<Navigate to="/income" replace />} />
+              <Route path="/expenses" element={<Expenses />} />
+              <Route path="/transactions" element={<Expenses />} />
+              <Route path="/bills" element={<Bills />} />
+              <Route path="/groceries" element={<Groceries />} />
+              <Route path="/inventory" element={<Inventory />} />
+              <Route path="/pantry-vision" element={<PantryVision />} />
+              <Route path="/appliances" element={<Appliances />} />
+              <Route path="/medicines" element={<Medicines />} />
+              <Route path="/tasks" element={<Tasks />} />
+              <Route path="/family" element={<FamilyWorkspace />} />
+              <Route path="/sustainability" element={<Navigate to="/" replace />} />
+              <Route path="/analytics" element={<Analytics />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/profile" element={<Navigate to="/settings?tab=profile" replace />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="/manual" element={<UserManual />} />
+              <Route path="/privacy" element={<PrivacyPolicy />} />
+              <Route path="/terms" element={<TermsOfService />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
 
@@ -424,38 +433,35 @@ function AppShell() {
         onOpenNotifications={() => setIsNotificationsOpen(true)}
       />
 
-      {/* Global Modals & Drawers */}
-      <AddExpenseModal
-        isOpen={isExpenseModalOpen}
-        onClose={() => setIsExpenseModalOpen(false)}
-      />
-      <AddBillModal
-        isOpen={isBillModalOpen}
-        onClose={() => setIsBillModalOpen(false)}
-      />
-      <AddGroceryModal
-        isOpen={isGroceryModalOpen}
-        onClose={() => setIsGroceryModalOpen(false)}
-      />
-      <AddTaskModal
-        isOpen={isTaskModalOpen}
-        onClose={() => setIsTaskModalOpen(false)}
-      />
-      <AddApplianceModal
-        isOpen={isApplianceModalOpen}
-        onClose={() => setIsApplianceModalOpen(false)}
-      />
-      <AddMedicineModal
-        isOpen={isMedicineModalOpen}
-        onClose={() => setIsMedicineModalOpen(false)}
-      />
-      <PermissionsOnboardingModal
-        isOpen={isPermissionsModalOpen}
-        onClose={() => setIsPermissionsModalOpen(false)}
-      />
+      {/* Global Modals & Drawers — mounted only when opened to avoid background hook overhead */}
+      {isExpenseModalOpen && (
+        <AddExpenseModal isOpen={isExpenseModalOpen} onClose={() => setIsExpenseModalOpen(false)} />
+      )}
+      {isBillModalOpen && (
+        <AddBillModal isOpen={isBillModalOpen} onClose={() => setIsBillModalOpen(false)} />
+      )}
+      {isGroceryModalOpen && (
+        <AddGroceryModal isOpen={isGroceryModalOpen} onClose={() => setIsGroceryModalOpen(false)} />
+      )}
+      {isTaskModalOpen && (
+        <AddTaskModal isOpen={isTaskModalOpen} onClose={() => setIsTaskModalOpen(false)} />
+      )}
+      {isApplianceModalOpen && (
+        <AddApplianceModal isOpen={isApplianceModalOpen} onClose={() => setIsApplianceModalOpen(false)} />
+      )}
+      {isMedicineModalOpen && (
+        <AddMedicineModal isOpen={isMedicineModalOpen} onClose={() => setIsMedicineModalOpen(false)} />
+      )}
+      {isPermissionsModalOpen && (
+        <PermissionsOnboardingModal isOpen={isPermissionsModalOpen} onClose={() => setIsPermissionsModalOpen(false)} />
+      )}
 
-      <AIChatDrawer isOpen={isAIChatOpen} onClose={() => setIsAIChatOpen(false)} />
-      <NotificationDrawer isOpen={isNotificationsOpen} onClose={() => setIsNotificationsOpen(false)} />
+      {isAIChatOpen && (
+        <AIChatDrawer isOpen={isAIChatOpen} onClose={() => setIsAIChatOpen(false)} />
+      )}
+      {isNotificationsOpen && (
+        <NotificationDrawer isOpen={isNotificationsOpen} onClose={() => setIsNotificationsOpen(false)} />
+      )}
 
       {/* Global WebRTC Audio / Video Call Modal */}
       {isCallOpen && callTargetUser && (
@@ -502,22 +508,23 @@ export function App() {
   return (
     <Router>
       <NativeAppBridge />
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/privacy" element={<PrivacyPolicy />} />
-        <Route path="/terms" element={<TermsOfService />} />
-        <Route
-          path="/*"
-          element={
-            <ProtectedRoute>
-              <RealtimeNotificationProvider>
-                <AppShell />
-              </RealtimeNotificationProvider>
-            </ProtectedRoute>
-          }
-
-        />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/terms" element={<TermsOfService />} />
+          <Route
+            path="/*"
+            element={
+              <ProtectedRoute>
+                <RealtimeNotificationProvider>
+                  <AppShell />
+                </RealtimeNotificationProvider>
+              </ProtectedRoute>
+            }
+          />
+        </Routes>
+      </Suspense>
     </Router>
   );
 }

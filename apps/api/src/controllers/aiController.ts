@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { prisma } from '../repositories/db';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { aiClient } from '../services/aiClient';
+import { canViewHouseholdFinancials } from '../utils/permissions';
 
 export const getAIForecasts = async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -20,7 +21,8 @@ export const getAIForecasts = async (req: AuthenticatedRequest, res: Response) =
 
     res.json({ forecast: forecastResult });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.error('[getAIForecasts] Error:', err.message);
+    res.status(500).json({ error: 'Failed to generate AI forecast.' });
   }
 };
 
@@ -50,7 +52,8 @@ export const scanReceiptOrPantry = async (req: AuthenticatedRequest, res: Respon
 
     res.json({ result });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.error('[scanReceiptOrPantry] Error:', err.message);
+    res.status(500).json({ error: 'Failed to scan receipt or pantry image.' });
   }
 };
 
@@ -60,7 +63,7 @@ export const getRecipeRecommendations = async (req: AuthenticatedRequest, res: R
     if (!householdId) return res.status(400).json({ error: 'Household context missing' });
 
     const groceryItems = await prisma.groceryItem.findMany({
-      where: { householdId },
+      where: { householdId, softDelete: false },
       select: { name: true }
     });
 
@@ -69,7 +72,8 @@ export const getRecipeRecommendations = async (req: AuthenticatedRequest, res: R
 
     res.json({ recipes });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.error('[getRecipeRecommendations] Error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch recipe recommendations.' });
   }
 };
 
@@ -88,6 +92,9 @@ export const chatWithAI = async (req: AuthenticatedRequest, res: Response) => {
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const in7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
+    const isFinancialOwner = canViewHouseholdFinancials(req.user?.role);
+    const isGuest = req.user?.role === 'GUEST';
+
     const [
       user,
       household,
@@ -102,9 +109,18 @@ export const chatWithAI = async (req: AuthenticatedRequest, res: Response) => {
     ] = await Promise.all([
       prisma.user.findUnique({ where: { id: userId } }),
       prisma.household.findUnique({ where: { id: householdId } }),
-      prisma.expense.findMany({ where: { householdId, softDelete: false }, orderBy: { date: 'desc' } }),
-      prisma.income.findMany({ where: { householdId, softDelete: false }, orderBy: { date: 'desc' } }),
-      prisma.bill.findMany({ where: { householdId, softDelete: false }, orderBy: { dueDate: 'asc' } }),
+      isGuest
+        ? Promise.resolve([])
+        : prisma.expense.findMany({
+            where: isFinancialOwner ? { householdId, softDelete: false } : { householdId, userId, softDelete: false },
+            orderBy: { date: 'desc' },
+          }),
+      isFinancialOwner
+        ? prisma.income.findMany({ where: { householdId, softDelete: false }, orderBy: { date: 'desc' } })
+        : Promise.resolve([]),
+      isGuest
+        ? Promise.resolve([])
+        : prisma.bill.findMany({ where: { householdId, softDelete: false }, orderBy: { dueDate: 'asc' } }),
       prisma.groceryItem.findMany({ where: { householdId, softDelete: false } }),
       prisma.task.findMany({ where: { householdId, softDelete: false } }),
       prisma.appliance.findMany({ where: { householdId, softDelete: false } }),
@@ -219,6 +235,7 @@ export const chatWithAI = async (req: AuthenticatedRequest, res: Response) => {
     const response = await aiClient.processChatQuery(query, context);
     res.json(response);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.error('[chatWithAI] Error:', err.message);
+    res.status(500).json({ error: 'AI chat service is temporarily unavailable.' });
   }
 };

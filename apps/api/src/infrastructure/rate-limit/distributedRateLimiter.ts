@@ -128,6 +128,14 @@ export async function checkRateLimit(
 }
 
 /**
+ * Resolve trusted client IP using Express trust-proxy aware req.ip
+ * (prevents attackers spoofing arbitrary leftmost X-Forwarded-For values).
+ */
+export function getTrustedClientIp(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || '127.0.0.1';
+}
+
+/**
  * Standard Express Middleware factory for Distributed Rate Limiting
  */
 export function createDistributedRateLimiter(
@@ -140,7 +148,7 @@ export function createDistributedRateLimiter(
     if (identityGenerator) {
       identity = identityGenerator(req);
     } else {
-      const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+      const ip = getTrustedClientIp(req);
       identity = `ip:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
     }
 
@@ -184,7 +192,7 @@ export const generalDistributedLimiter = createDistributedRateLimiter(
     if (req.user?.userId) {
       return `user:${req.user.userId}`;
     }
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = getTrustedClientIp(req);
     return `ip:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
   }
 );
@@ -198,7 +206,7 @@ export const loginDistributedLimiter = createDistributedRateLimiter(
     failClosedOnRedisOutage: true,
   },
   (req) => {
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = getTrustedClientIp(req);
     const email = req.body?.email ? hashIdentity(req.body.email) : 'unknown';
     return `login:${email}:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
   }
@@ -221,7 +229,7 @@ export const transactionIngestionLimiter = createDistributedRateLimiter(
     if (req.user?.householdId) {
       return `household:${req.user.householdId}`;
     }
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = getTrustedClientIp(req);
     return `ip:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
   }
 );
@@ -237,7 +245,23 @@ export const aiCopilotDistributedLimiter = createDistributedRateLimiter(
     if (req.user?.userId) {
       return `user:${req.user.userId}`;
     }
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = getTrustedClientIp(req);
+    return `ip:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
+  }
+);
+
+export const feedbackDistributedLimiter = createDistributedRateLimiter(
+  'feedback_support',
+  {
+    windowMs: 60 * 60 * 1000, // 1 hour
+    max: 5,
+    message: 'You have sent several feedback messages recently. Please wait an hour before submitting another.',
+  },
+  (req: any) => {
+    if (req.user?.userId) {
+      return `user:${req.user.userId}`;
+    }
+    const ip = getTrustedClientIp(req);
     return `ip:${createHash('sha256').update(ip).digest('hex').substring(0, 16)}`;
   }
 );

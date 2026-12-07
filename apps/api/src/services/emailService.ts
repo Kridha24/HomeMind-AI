@@ -134,6 +134,39 @@ export class EmailService {
       return { success: false };
     }
   }
+  async sendFeedbackEmail(params: {
+    to: string;
+    replyTo?: string;
+    subject: string;
+    text: string;
+    html: string;
+  }): Promise<{ success: boolean; messageId?: string }> {
+    const sender = process.env.SMTP_FROM || process.env.SMTP_USER || 'HomeMind AI <noreply@homemind.ai>';
+
+    if (!this.transporter) {
+      if (!isProduction) {
+        console.log(`[DEV EMAIL] Feedback queued for ${params.to}: ${params.subject}`);
+        return { success: true };
+      }
+      console.error('[EMAIL] SMTP not configured. Feedback email not dispatched.');
+      return { success: false };
+    }
+
+    try {
+      const info = await this.transporter.sendMail({
+        from: sender,
+        to: params.to,
+        replyTo: params.replyTo,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      });
+      return { success: true, messageId: info.messageId };
+    } catch (err: any) {
+      console.error('[EMAIL] Failed to send feedback email:', err.message);
+      return { success: false };
+    }
+  }
 }
 
 export const emailService = new EmailService();

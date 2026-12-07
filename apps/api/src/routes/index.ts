@@ -26,6 +26,8 @@ import {
   loginDistributedLimiter,
   googleAuthDistributedLimiter,
   sensitiveEndpointLimiter,
+  aiCopilotDistributedLimiter,
+  feedbackDistributedLimiter,
 } from '../infrastructure/rate-limit';
 import { storageRoutes } from '../infrastructure/storage';
 
@@ -137,21 +139,21 @@ router.post('/family/switch', familyController.switchHousehold);
 // NEXT-GEN AI HOUSEHOLD AGENT ENDPOINTS
 // GUESTs cannot use AI agent features.
 // ==========================================
-router.post('/assistant/chat', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.chat);
-router.post('/assistant/stream', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.streamChat);
-router.get('/assistant/summary', assistantController.getDailySummary);
-router.get('/assistant/threads', assistantController.getThreads);
-router.get('/assistant/threads/:threadId', assistantController.getThreadMessages);
+router.post('/assistant/chat', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), aiCopilotDistributedLimiter, assistantController.chat);
+router.post('/assistant/stream', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), aiCopilotDistributedLimiter, assistantController.streamChat);
+router.get('/assistant/summary', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.getDailySummary);
+router.get('/assistant/threads', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.getThreads);
+router.get('/assistant/threads/:threadId', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.getThreadMessages);
 router.delete('/assistant/threads/:threadId', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.deleteThread);
-router.get('/assistant/memories', assistantController.getMemories);
+router.get('/assistant/memories', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.getMemories);
 router.post('/assistant/memories', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.createMemory);
 router.delete('/assistant/memories/:id', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.deleteMemory);
-router.post('/assistant/actions/execute', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), assistantController.executeConfirmedAction);
+router.post('/assistant/actions/execute', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), aiCopilotDistributedLimiter, assistantController.executeConfirmedAction);
 
-// Legacy AI Assistance & Telemetry (Preserved)
-router.get('/ai/forecasts', aiController.getAIForecasts);
-router.post('/ai/scan', aiController.scanReceiptOrPantry);
-router.post('/ai/chat', aiController.chatWithAI);
+// Legacy AI Assistance & Telemetry (Preserved with RBAC + Rate Limiting)
+router.get('/ai/forecasts', authorize(['OWNER', 'CO-OWNER', 'ADMIN']), aiCopilotDistributedLimiter, aiController.getAIForecasts);
+router.post('/ai/scan', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), aiCopilotDistributedLimiter, aiController.scanReceiptOrPantry);
+router.post('/ai/chat', authorize(['OWNER', 'CO-OWNER', 'ADMIN', 'MEMBER']), aiCopilotDistributedLimiter, aiController.chatWithAI);
 
 // Notifications, Reports, Analytics & WebRTC Communication
 router.use('/notifications', notificationRoutes);
@@ -165,7 +167,7 @@ router.get('/reports/monthly/pdf', reportController.exportMonthlyReport);
 // Signed Object Storage (Receipts, Avatars, Documents)
 router.use('/storage', storageRoutes);
 
-// In-App Support & Direct Feedback Dispatch
-router.post('/support/feedback', feedbackController.submitFeedback);
+// In-App Support & Direct Feedback Dispatch (strictly rate-limited to prevent SMTP spam)
+router.post('/support/feedback', feedbackDistributedLimiter, feedbackController.submitFeedback);
 
 export default router;

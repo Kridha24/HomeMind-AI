@@ -27,15 +27,17 @@ export class AIOrchestrator {
   static async processMessage(params: {
     householdId: string;
     userId: string;
+    userRole?: string;
     message: string;
     threadId?: string;
   }): Promise<AssistantChatResponse> {
-    const { householdId, userId, message, threadId } = params;
+    const { householdId, userId, userRole, message, threadId } = params;
 
     // First attempt action extraction via HomeMind Copilot Action Engine
     const copilotRes = await CopilotService.processMessage({
       householdId,
       userId,
+      userRole,
       message,
       threadId,
     });
@@ -71,7 +73,7 @@ export class AIOrchestrator {
     }
 
     // 1. Fetch live household context for general planning/conversation
-    const ctx = await ContextManager.getHouseholdContext(householdId, userId);
+    const ctx = await ContextManager.getHouseholdContext(householdId, userId, userRole);
     const execCtx = {
       householdId,
       userId,

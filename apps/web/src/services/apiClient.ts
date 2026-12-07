@@ -128,7 +128,7 @@ apiClient.interceptors.response.use(
               {
                 headers: { 'Content-Type': 'application/json' },
                 withCredentials: true,
-                timeout: 15000,
+                timeout: 45000, // Allow enough time for Render free-tier cold start wakeup
               }
             );
 

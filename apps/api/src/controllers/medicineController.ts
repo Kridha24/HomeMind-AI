@@ -8,7 +8,7 @@ export const getMedicines = async (req: AuthenticatedRequest, res: Response) => 
     if (!householdId) return res.status(400).json({ error: 'Household context missing' });
 
     const medicines = await prisma.medicine.findMany({
-      where: { householdId },
+      where: { householdId, softDelete: false },
       include: { schedules: true },
       orderBy: { expiryDate: 'asc' }
     });
@@ -62,7 +62,7 @@ export const toggleScheduleTaken = async (req: AuthenticatedRequest, res: Respon
     // Verify the schedule belongs to a medicine in this household (IDOR protection).
     const existing = await prisma.medicineSchedule.findFirst({
       where: { id: scheduleId },
-      include: { medicine: { select: { householdId: true } } }
+      include: { medicine: { select: { householdId: true, stockCount: true } } }
     });
 
     if (!existing) return res.status(404).json({ error: 'Schedule not found' });
@@ -76,8 +76,8 @@ export const toggleScheduleTaken = async (req: AuthenticatedRequest, res: Respon
       data: { taken: !existing.taken }
     });
 
-    // If taken, decrement stock by 1
-    if (!existing.taken) {
+    // If taken, decrement stock by 1 without going below 0
+    if (!existing.taken && existing.medicine.stockCount > 0) {
       await prisma.medicine.update({
         where: { id: existing.medicineId },
         data: { stockCount: { decrement: 1 } }

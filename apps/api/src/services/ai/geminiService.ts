@@ -152,7 +152,8 @@ ${householdContextSummary || 'Active family household'}
     ];
 
     try {
-      const modelNames = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+      // Prioritize low-latency models first (flash-lite responds in ~1.3s vs 6s+ timeout stalls)
+      const modelNames = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
       let res: Response | null = null;
 
       const normalizedContents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
@@ -207,7 +208,7 @@ ${householdContextSummary || 'Active family household'}
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(requestBody),
-            signal: AbortSignal.timeout(6000),
+            signal: AbortSignal.timeout(8000),
           });
 
           if (attempt.ok) {

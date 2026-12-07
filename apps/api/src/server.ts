@@ -8,32 +8,16 @@ import { SecureMessagingService } from './modules/communication/secureMessagingS
 import { DeviceTokenService } from './modules/communication/deviceTokenService';
 import { PushNotificationService } from './modules/communication/pushNotificationService';
 import { prisma } from './repositories/db';
+import { isOriginAllowed } from './utils/cors';
 
 
 const server = http.createServer(app);
 
-const allowedOrigins = [
-  config.frontendUrl,
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:3000',
-  'http://127.0.0.1:5173',
-  'https://localhost',
-  'http://localhost',
-  'capacitor://localhost',
-].filter(Boolean);
-
-// Socket.IO: allow configured frontend URL and local dev origins
+// Socket.IO: strict CORS allowlist shared with HTTP API
 const io = new SocketIOServer(server, {
   cors: {
     origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (
-        allowedOrigins.includes(origin) ||
-        origin.endsWith('.vercel.app') ||
-        origin.endsWith('.onrender.com') ||
-        /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)
-      ) {
+      if (isOriginAllowed(origin)) {
         return callback(null, true);
       }
       return callback(new Error('CORS origin rejected for Socket.IO'));
@@ -43,8 +27,8 @@ const io = new SocketIOServer(server, {
   }
 });
 
-// Socket.IO Authentication Middleware
-io.use((socket, next) => {
+// Socket.IO Authentication Middleware (verifies JWT AND active DB user/household state)
+io.use(async (socket, next) => {
   try {
     const authHeader = socket.handshake.headers.authorization as string | undefined;
     const queryToken = socket.handshake.query?.token as string | undefined;
@@ -57,20 +41,59 @@ io.use((socket, next) => {
     }
 
     const payload = verifyAccessToken(rawToken);
-    socket.data.user = payload;
+    const dbUser = await prisma.user.findFirst({
+      where: { id: payload.userId, softDelete: false },
+      select: { id: true, name: true, avatar: true, role: true, householdId: true, isActive: true },
+    });
+
+    if (!dbUser || !dbUser.isActive) {
+      return next(new Error('Authentication required: account deactivated or invalid'));
+    }
+
+    socket.data.user = {
+      ...payload,
+      name: dbUser.name,
+      avatar: dbUser.avatar,
+      role: dbUser.role,
+      householdId: dbUser.householdId,
+    };
     next();
   } catch (err) {
     return next(new Error('Authentication required: invalid or expired token'));
   }
 });
 
-// Household active users map: householdId -> Set of online userIds
-const onlineHouseholdUsers: Record<string, Set<string>> = {};
+// Household active users map: householdId -> Map<userId, activeSocketCount>
+const onlineHouseholdUsers: Record<string, Map<string, number>> = {};
+
+function addOnlineUser(hId: string, uId: string): string[] {
+  if (!onlineHouseholdUsers[hId]) {
+    onlineHouseholdUsers[hId] = new Map();
+  }
+  onlineHouseholdUsers[hId].set(uId, (onlineHouseholdUsers[hId].get(uId) || 0) + 1);
+  return Array.from(onlineHouseholdUsers[hId].keys());
+}
+
+function removeOnlineUser(hId: string, uId: string): string[] {
+  const map = onlineHouseholdUsers[hId];
+  if (!map) return [];
+  const nextCount = (map.get(uId) || 1) - 1;
+  if (nextCount <= 0) {
+    map.delete(uId);
+  } else {
+    map.set(uId, nextCount);
+  }
+  if (map.size === 0) {
+    delete onlineHouseholdUsers[hId];
+    return [];
+  }
+  return Array.from(map.keys());
+}
 
 io.on('connection', (socket) => {
   const user = socket.data.user;
   const userId = user?.userId;
-  const householdId = user?.householdId;
+  let activeHouseholdId: string | undefined = user?.householdId;
 
   console.log(`[Socket.IO] Authenticated client connected: ${socket.id} (user: ${userId})`);
 
@@ -79,62 +102,61 @@ io.on('connection', (socket) => {
     socket.join(`user_${userId}`);
   }
 
-  if (userId && householdId) {
-    // Join household room
-    socket.join(`household_${householdId}`);
-
-    if (!onlineHouseholdUsers[householdId]) {
-      onlineHouseholdUsers[householdId] = new Set();
-    }
-    onlineHouseholdUsers[householdId].add(userId);
-
-    // Broadcast online status to household
-    io.to(`household_${householdId}`).emit('household_online_members', Array.from(onlineHouseholdUsers[householdId]));
+  if (userId && activeHouseholdId) {
+    socket.join(`household_${activeHouseholdId}`);
+    const onlineIds = addOnlineUser(activeHouseholdId, userId);
+    io.to(`household_${activeHouseholdId}`).emit('household_online_members', onlineIds);
   }
 
-  // 1. Join Household manually or dynamically when switching/joining
-  socket.on('join_household', async (data?: { householdId?: string }) => {
-    if (userId) {
-      socket.join(`user_${userId}`);
-    }
-    let targetHouseholdId = data?.householdId || socket.data.user?.householdId || householdId;
+  // 1. Join Household: NEVER trust client-supplied householdId; always verify membership in DB
+  socket.on('join_household', async () => {
+    if (!userId) return;
+    socket.join(`user_${userId}`);
 
-    if (!targetHouseholdId && userId) {
-      try {
-        const dbUser = await prisma.user.findUnique({
-          where: { id: userId },
-          select: { householdId: true }
-        });
-        if (dbUser?.householdId) {
-          targetHouseholdId = dbUser.householdId;
-        }
-      } catch {}
-    }
+    try {
+      const dbUser = await prisma.user.findFirst({
+        where: { id: userId, softDelete: false, isActive: true },
+        select: { householdId: true, role: true, name: true, avatar: true },
+      });
+      const verifiedHouseholdId = dbUser?.householdId;
+      if (!verifiedHouseholdId) return;
 
-    if (targetHouseholdId) {
+      if (activeHouseholdId && activeHouseholdId !== verifiedHouseholdId) {
+        socket.leave(`household_${activeHouseholdId}`);
+        const prevOnline = removeOnlineUser(activeHouseholdId, userId);
+        io.to(`household_${activeHouseholdId}`).emit('household_online_members', prevOnline);
+      }
+
+      const wasAlreadyInRoom = activeHouseholdId === verifiedHouseholdId;
+      activeHouseholdId = verifiedHouseholdId;
       if (socket.data.user) {
-        socket.data.user.householdId = targetHouseholdId;
+        socket.data.user.householdId = verifiedHouseholdId;
+        socket.data.user.role = dbUser.role;
+        socket.data.user.name = dbUser.name;
+        socket.data.user.avatar = dbUser.avatar;
       }
-      socket.join(`household_${targetHouseholdId}`);
 
-      if (!onlineHouseholdUsers[targetHouseholdId]) {
-        onlineHouseholdUsers[targetHouseholdId] = new Set();
-      }
-      onlineHouseholdUsers[targetHouseholdId].add(userId);
+      socket.join(`household_${verifiedHouseholdId}`);
+      const onlineIds = wasAlreadyInRoom
+        ? Array.from(onlineHouseholdUsers[verifiedHouseholdId]?.keys() || [userId])
+        : addOnlineUser(verifiedHouseholdId, userId);
 
-      io.to(`household_${targetHouseholdId}`).emit('household_online_members', Array.from(onlineHouseholdUsers[targetHouseholdId]));
-      console.log(`[Socket.IO] User ${userId} active in household_${targetHouseholdId}`);
+      io.to(`household_${verifiedHouseholdId}`).emit('household_online_members', onlineIds);
+      console.log(`[Socket.IO] User ${userId} verified & active in household_${verifiedHouseholdId}`);
+    } catch (err) {
+      console.warn('[Socket.IO] Error verifying household membership on join_household:', err);
     }
   });
 
   // Conversation Room Handlers (for targeted conversation-level delivery)
   socket.on('join_conversation', async (data: { conversationId: string }) => {
-    if (!householdId || !userId || !data?.conversationId) return;
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId;
+    if (!currentHouseholdId || !userId || !data?.conversationId) return;
     try {
       const isMember = await SecureMessagingService.isMemberOfConversation(
         data.conversationId,
         userId,
-        householdId
+        currentHouseholdId
       );
       if (isMember) {
         socket.join(`conversation_${data.conversationId}`);
@@ -152,23 +174,38 @@ io.on('connection', (socket) => {
     }
   });
 
-  // 2. Real-time Family Text Chat (Legacy compatibility)
-  socket.on('family_send_message', (payload: {
+  // 2. Real-time Family Text Chat (Legacy compatibility — strictly tenant-verified)
+  socket.on('family_send_message', async (payload: {
     text: string;
-    senderName: string;
+    senderName?: string;
     senderAvatar?: string;
     recipientId?: string;
     replyTo?: any;
   }) => {
-    const activeHouseholdId = socket.data.user?.householdId || householdId;
-    if (!activeHouseholdId || !userId) return;
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId;
+    if (!currentHouseholdId || !userId || !payload?.text || typeof payload.text !== 'string') return;
+
+    const cleanText = payload.text.trim().slice(0, 4000);
+    if (!cleanText) return;
+
+    // Verify recipient belongs to the exact same household (prevents cross-tenant messaging)
+    if (payload.recipientId) {
+      const recipient = await prisma.user.findFirst({
+        where: { id: payload.recipientId, householdId: currentHouseholdId, softDelete: false, isActive: true },
+        select: { id: true },
+      });
+      if (!recipient) {
+        socket.emit('message:error', { error: 'Recipient not found in your household' });
+        return;
+      }
+    }
 
     const messageData = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
       senderId: userId,
-      senderName: payload.senderName || 'Family Member',
-      senderAvatar: payload.senderAvatar,
-      text: payload.text,
+      senderName: socket.data.user?.name || 'Family Member',
+      senderAvatar: socket.data.user?.avatar || undefined,
+      text: cleanText,
       recipientId: payload.recipientId || null,
       replyTo: payload.replyTo || null,
       createdAt: new Date().toISOString(),
@@ -178,7 +215,7 @@ io.on('connection', (socket) => {
       io.to(`user_${payload.recipientId}`).emit('family_new_message', messageData);
       socket.emit('family_new_message', messageData);
     } else {
-      io.to(`household_${activeHouseholdId}`).emit('family_new_message', messageData);
+      io.to(`household_${currentHouseholdId}`).emit('family_new_message', messageData);
     }
   });
 
@@ -195,6 +232,7 @@ io.on('connection', (socket) => {
     encryptionVersion?: string;
     attachmentMetadata?: string;
   }) => {
+    const householdId = socket.data.user?.householdId || activeHouseholdId;
     if (!householdId || !userId) {
       return socket.emit('message:error', { error: 'Authentication required' });
     }
@@ -286,6 +324,7 @@ io.on('connection', (socket) => {
 
   // Delivery receipt acknowledgement
   socket.on('message:delivered', async (data: { messageId: string; deviceId: string; conversationId?: string }) => {
+    const householdId = socket.data.user?.householdId || activeHouseholdId;
     if (!userId || !householdId || !data.messageId) return;
     try {
       await SecureMessagingService.recordDeliveryReceipt(data.messageId, userId, data.deviceId);
@@ -322,6 +361,7 @@ io.on('connection', (socket) => {
 
   // Read receipt acknowledgement
   socket.on('message:read', async (data: { messageId: string; deviceId: string; conversationId?: string }) => {
+    const householdId = socket.data.user?.householdId || activeHouseholdId;
     if (!userId || !householdId || !data.messageId) return;
     try {
       await SecureMessagingService.recordReadReceipt(data.messageId, userId, data.deviceId);
@@ -356,44 +396,62 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Transient Typing Indicators
+  // Transient Typing Indicators (membership-verified)
   socket.on('typing:start', async (data: { conversationId: string }) => {
-    if (!householdId || !userId || !data?.conversationId) return;
-    const payload = {
-      conversationId: data.conversationId,
-      userId,
-      userName: user?.name || 'Family Member',
-    };
-
-    socket.to(`conversation_${data.conversationId}`).emit('typing:started', payload);
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId;
+    if (!currentHouseholdId || !userId || !data?.conversationId) return;
 
     try {
+      const isMember = await SecureMessagingService.isMemberOfConversation(
+        data.conversationId,
+        userId,
+        currentHouseholdId
+      );
+      if (!isMember) return;
+
+      const payload = {
+        conversationId: data.conversationId,
+        userId,
+        userName: socket.data.user?.name || 'Family Member',
+      };
+
+      socket.to(`conversation_${data.conversationId}`).emit('typing:started', payload);
+
       const conv = await prisma.conversation.findUnique({
         where: { id: data.conversationId },
         select: { type: true },
       });
       if (conv?.type !== 'DIRECT') {
-        socket.to(`household_${householdId}`).emit('typing:started', payload);
+        socket.to(`household_${currentHouseholdId}`).emit('typing:started', payload);
       }
     } catch {}
   });
 
   socket.on('typing:stop', async (data: { conversationId: string }) => {
-    if (!householdId || !userId || !data?.conversationId) return;
-    const payload = {
-      conversationId: data.conversationId,
-      userId,
-    };
-
-    socket.to(`conversation_${data.conversationId}`).emit('typing:stopped', payload);
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId;
+    if (!currentHouseholdId || !userId || !data?.conversationId) return;
 
     try {
+      const isMember = await SecureMessagingService.isMemberOfConversation(
+        data.conversationId,
+        userId,
+        currentHouseholdId
+      );
+      if (!isMember) return;
+
+      const payload = {
+        conversationId: data.conversationId,
+        userId,
+      };
+
+      socket.to(`conversation_${data.conversationId}`).emit('typing:stopped', payload);
+
       const conv = await prisma.conversation.findUnique({
         where: { id: data.conversationId },
         select: { type: true },
       });
       if (conv?.type !== 'DIRECT') {
-        socket.to(`household_${householdId}`).emit('typing:stopped', payload);
+        socket.to(`household_${currentHouseholdId}`).emit('typing:stopped', payload);
       }
     } catch {}
   });
@@ -410,8 +468,8 @@ io.on('connection', (socket) => {
     callerAvatar?: string;
   }) => {
     if (!userId) return;
-    const activeHouseholdId = socket.data.user?.householdId || householdId || '';
-    await webrtcSignaling.handleCallUser(io, userId, activeHouseholdId, data);
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId || '';
+    await webrtcSignaling.handleCallUser(io, userId, currentHouseholdId, data);
   });
 
   // Call Answered
@@ -469,9 +527,10 @@ io.on('connection', (socket) => {
     if (userId) {
       webrtcSignaling.handleDisconnect(io, userId);
     }
-    if (userId && householdId && onlineHouseholdUsers[householdId]) {
-      onlineHouseholdUsers[householdId].delete(userId);
-      io.to(`household_${householdId}`).emit('household_online_members', Array.from(onlineHouseholdUsers[householdId]));
+    const currentHouseholdId = socket.data.user?.householdId || activeHouseholdId;
+    if (userId && currentHouseholdId && onlineHouseholdUsers[currentHouseholdId]) {
+      const onlineIds = removeOnlineUser(currentHouseholdId, userId);
+      io.to(`household_${currentHouseholdId}`).emit('household_online_members', onlineIds);
     }
   });
 });

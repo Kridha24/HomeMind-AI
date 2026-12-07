@@ -37,6 +37,16 @@ export function useVoiceRecognition(options: UseVoiceRecognitionOptions = {}) {
     }
   }, []);
 
+  // Clean-up speech synthesis (declared before startListening so dependency array is valid)
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    setIsSpeaking(false);
+  }, []);
+
   const stopListening = useCallback(() => {
     if (recognitionRef.current && isListening) {
       try {
@@ -109,17 +119,7 @@ export function useVoiceRecognition(options: UseVoiceRecognitionOptions = {}) {
       setIsListening(false);
       onError?.(err?.message || 'Could not start microphone');
     }
-  }, [lang, onResult, onError, onEnd]);
-
-  // Clean-up speech synthesis
-  const stopSpeaking = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
-    setIsSpeaking(false);
-  }, []);
+  }, [lang, onResult, onError, onEnd, stopSpeaking]);
 
   // Text-to-Speech capability for AI responses
   const speakText = useCallback(

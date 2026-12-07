@@ -112,8 +112,8 @@ export class CopilotService {
   public static async processMessage(req: CopilotProcessRequest): Promise<CopilotResponse> {
     const { householdId, userId, message, threadId, idempotencyKey } = req;
 
-    // 1. Live Household Context (always authenticated server-side)
-    const ctx = await ContextManager.getHouseholdContext(householdId, userId);
+    // 1. Live Household Context (always authenticated & role-scoped server-side)
+    const ctx = await ContextManager.getHouseholdContext(householdId, userId, req.userRole || 'MEMBER');
     const members = await prisma.user.findMany({
       where: { householdId, isActive: true },
       select: { id: true, name: true },

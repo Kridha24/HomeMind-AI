@@ -8,7 +8,7 @@ export const getAppliances = async (req: AuthenticatedRequest, res: Response) =>
     if (!householdId) return res.status(400).json({ error: 'Household context missing' });
 
     const appliances = await prisma.appliance.findMany({
-      where: { householdId },
+      where: { householdId, softDelete: false },
       include: { maintenanceLogs: { orderBy: { serviceDate: 'desc' } } }
     });
 

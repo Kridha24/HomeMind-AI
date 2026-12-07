@@ -13,8 +13,13 @@ import { standardTimeout } from './infrastructure/resilience';
 import { maintenanceModeMiddleware } from './infrastructure/flags';
 import { config } from './config';
 import { prisma } from './repositories/db';
+import { isOriginAllowed } from './utils/cors';
 
 const app = express();
+
+// Trust first reverse-proxy hop (Render/Nginx/Cloudflare) so req.ip reflects true client IP
+// and cannot be spoofed via attacker-injected leftmost X-Forwarded-For headers.
+app.set('trust proxy', 1);
 
 // Request ID tracking for all inbound calls
 app.use(requestIdMiddleware);
@@ -45,32 +50,11 @@ app.use(
   })
 );
 
-const allowedOrigins = [
-  config.frontendUrl,
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:3000',
-  'http://127.0.0.1:5173',
-  'https://localhost',
-  'http://localhost',
-  'capacitor://localhost',
-].filter(Boolean);
-
-// CORS: strictly validate origins in production, reject wildcard for credentialed APIs
+// CORS: strict allowlist for credentialed APIs (never allow arbitrary *.vercel.app / *.onrender.com)
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow non-browser agents (mobile app native Capacitor, curl, server-to-server)
-      if (!origin) return callback(null, true);
-
-      if (
-        allowedOrigins.includes(origin) ||
-        origin.endsWith('.vercel.app') ||
-        origin.endsWith('.onrender.com') ||
-        /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(
-          origin
-        )
-      ) {
+      if (isOriginAllowed(origin)) {
         return callback(null, true);
       }
       return callback(new Error(`CORS policy blocked access from origin: ${origin}`));

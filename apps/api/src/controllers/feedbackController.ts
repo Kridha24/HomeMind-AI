@@ -11,44 +11,85 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
+const ALLOWED_TYPES = new Set(['SUGGESTION', 'COMPLAINT', 'FEEDBACK', 'CUSTOM_WORK']);
+const ALLOWED_PRIORITIES = new Set(['LOW', 'MEDIUM', 'HIGH']);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function escapeHtml(input: string): string {
+  return String(input)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function stripHeaderNewlines(input: string): string {
+  return String(input).replace(/[\r\n]+/g, ' ').trim();
+}
+
 export const submitFeedback = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { type, subject, message, priority, userContactEmail } = req.body;
 
-    if (!message || !message.trim()) {
+    if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'Message / feedback content is required.' });
+    }
+
+    const trimmedMessage = message.trim();
+    if (trimmedMessage.length > 4000) {
+      return res.status(400).json({ error: 'Message must be 4000 characters or fewer.' });
     }
 
     const userId = req.user?.userId;
     const householdId = req.user?.householdId;
 
-    let userDetails = null;
-    let householdDetails = null;
+    const [userDetails, householdDetails] = await Promise.all([
+      userId
+        ? prisma.user.findUnique({
+            where: { id: userId },
+            select: { id: true, name: true, email: true, phoneNumber: true, role: true },
+          })
+        : Promise.resolve(null),
+      householdId
+        ? prisma.household.findUnique({
+            where: { id: householdId },
+            select: { id: true, name: true, inviteCode: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    if (userId) {
-      userDetails = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { id: true, name: true, email: true, phoneNumber: true, role: true },
-      });
-    }
-
-    if (householdId) {
-      householdDetails = await prisma.household.findUnique({
-        where: { id: householdId },
-        select: { id: true, name: true, inviteCode: true },
-      });
-    }
-
-    const senderName = userDetails?.name || 'HomeMind User';
-    const senderEmail = userContactEmail || userDetails?.email || req.user?.email || 'No email provided';
+    const senderName = stripHeaderNewlines(userDetails?.name || 'HomeMind User').slice(0, 120);
+    const candidateEmail =
+      typeof userContactEmail === 'string' && EMAIL_REGEX.test(userContactEmail.trim())
+        ? userContactEmail.trim()
+        : userDetails?.email || req.user?.email || '';
+    const senderEmail = candidateEmail && EMAIL_REGEX.test(candidateEmail) ? candidateEmail : 'No email provided';
     const senderPhone = userDetails?.phoneNumber || 'Not provided';
     const householdName = householdDetails?.name || 'Unknown Household';
-    const categoryType = type || 'FEEDBACK';
-    const priorityLevel = priority || 'MEDIUM';
-    const cleanSubject = subject?.trim() || `${categoryType}: New submission from ${senderName}`;
 
-    // Admin target email (Mihir)
-    const adminEmail = process.env.SMTP_USER || 'mihirshekhar887@gmail.com';
+    const categoryType = typeof type === 'string' && ALLOWED_TYPES.has(type.toUpperCase())
+      ? type.toUpperCase()
+      : 'FEEDBACK';
+    const priorityLevel = typeof priority === 'string' && ALLOWED_PRIORITIES.has(priority.toUpperCase())
+      ? priority.toUpperCase()
+      : 'MEDIUM';
+    const cleanSubject = stripHeaderNewlines(
+      typeof subject === 'string' && subject.trim()
+        ? subject.trim()
+        : `${categoryType}: New submission from ${senderName}`
+    ).slice(0, 180);
+
+    const adminEmail = process.env.SUPPORT_ADMIN_EMAIL || process.env.SMTP_USER || 'mihirshekhar887@gmail.com';
+
+    // Escape ALL user-controlled values before HTML interpolation to prevent HTML/phishing injection
+    const safeName = escapeHtml(senderName);
+    const safeEmail = escapeHtml(senderEmail);
+    const safePhone = escapeHtml(senderPhone);
+    const safeHousehold = escapeHtml(`${householdName} (${householdDetails?.inviteCode || 'N/A'})`);
+    const safeRole = escapeHtml(userDetails?.role || 'MEMBER');
+    const safeSubject = escapeHtml(cleanSubject);
+    const safeMessage = escapeHtml(trimmedMessage);
 
     const htmlContent = `
 <!DOCTYPE html>
@@ -74,7 +115,7 @@ export const submitFeedback = async (req: AuthenticatedRequest, res: Response) =
 <body>
   <div class="card">
     <div class="header">
-      <h1>HomeMind AI • User Feedback & Support</h1>
+      <h1>HomeMind AI &bull; User Feedback &amp; Support</h1>
       <p style="margin: 4px 0 0; color: #e0e7ff; font-size: 13px;">New message received from in-app contact center</p>
     </div>
     <div class="content">
@@ -84,45 +125,33 @@ export const submitFeedback = async (req: AuthenticatedRequest, res: Response) =
       </div>
 
       <table class="info-table">
-        <tr><td>User Name</td><td><strong>${senderName}</strong></td></tr>
-        <tr><td>Reply Email</td><td><a href="mailto:${senderEmail}" style="color: #60a5fa;">${senderEmail}</a></td></tr>
-        <tr><td>Phone</td><td>${senderPhone}</td></tr>
-        <tr><td>Household</td><td>${householdName} (${householdDetails?.inviteCode || 'N/A'})</td></tr>
-        <tr><td>User Role</td><td>${userDetails?.role || 'MEMBER'}</td></tr>
-        <tr><td>Subject</td><td><strong>${cleanSubject}</strong></td></tr>
+        <tr><td>User Name</td><td><strong>${safeName}</strong></td></tr>
+        <tr><td>Reply Email</td><td>${senderEmail !== 'No email provided' ? `<a href="mailto:${safeEmail}" style="color: #60a5fa;">${safeEmail}</a>` : safeEmail}</td></tr>
+        <tr><td>Phone</td><td>${safePhone}</td></tr>
+        <tr><td>Household</td><td>${safeHousehold}</td></tr>
+        <tr><td>User Role</td><td>${safeRole}</td></tr>
+        <tr><td>Subject</td><td><strong>${safeSubject}</strong></td></tr>
       </table>
 
       <div style="margin-top: 10px; margin-bottom: 6px; font-size: 12px; text-transform: uppercase; color: #94a3b8; font-weight: bold; letter-spacing: 0.5px;">Message Details:</div>
-      <div class="message-box">${message.trim()}</div>
+      <div class="message-box">${safeMessage}</div>
     </div>
     <div class="footer">
-      Delivered directly via HomeMind AI In-App Feedback System • Server Time: ${new Date().toISOString()}
+      Delivered directly via HomeMind AI In-App Feedback System &bull; Server Time: ${new Date().toISOString()}
     </div>
   </div>
 </body>
 </html>
     `;
 
-    // Dispatch email
-    let emailSent = false;
-    try {
-      const emailResult = await (emailService as any).transporter?.sendMail({
-        from: process.env.SMTP_FROM || `HomeMind Feedback <${adminEmail}>`,
-        to: adminEmail,
-        replyTo: senderEmail !== 'No email provided' ? senderEmail : undefined,
-        subject: `[HomeMind ${categoryType}] ${cleanSubject}`,
-        text: `From: ${senderName} (${senderEmail}, ${senderPhone})\nHousehold: ${householdName}\nType: ${categoryType}\nPriority: ${priorityLevel}\nSubject: ${cleanSubject}\n\nMessage:\n${message.trim()}`,
-        html: htmlContent,
-      });
+    const emailResult = await emailService.sendFeedbackEmail({
+      to: adminEmail,
+      replyTo: senderEmail !== 'No email provided' ? senderEmail : undefined,
+      subject: `[HomeMind ${categoryType}] ${cleanSubject}`,
+      text: `From: ${senderName} (${senderEmail}, ${senderPhone})\nHousehold: ${householdName}\nType: ${categoryType}\nPriority: ${priorityLevel}\nSubject: ${cleanSubject}\n\nMessage:\n${trimmedMessage}`,
+      html: htmlContent,
+    });
 
-      if (emailResult?.messageId) {
-        emailSent = true;
-      }
-    } catch (mailErr: any) {
-      console.error('[Feedback Mail Error]:', mailErr.message);
-    }
-
-    // Also persist into AuditLog for guaranteed record keeping even if email is delayed
     if (householdId) {
       await prisma.auditLog.create({
         data: {
@@ -136,8 +165,8 @@ export const submitFeedback = async (req: AuthenticatedRequest, res: Response) =
             subject: cleanSubject,
             senderEmail,
             senderName,
-            emailSent,
-            snippet: message.trim().substring(0, 150),
+            emailSent: emailResult.success,
+            snippet: trimmedMessage.substring(0, 150),
           }),
         },
       });
@@ -146,10 +175,10 @@ export const submitFeedback = async (req: AuthenticatedRequest, res: Response) =
     return res.status(200).json({
       success: true,
       message: 'Aapka feedback / message successfully send ho gaya hai! We will reach out shortly.',
-      deliveredViaEmail: emailSent,
+      deliveredViaEmail: emailResult.success,
     });
   } catch (error: any) {
-    console.error('[Feedback Controller Error]:', error);
+    console.error('[Feedback Controller Error]:', error?.message || error);
     return res.status(500).json({ error: 'Unable to send feedback right now. Please try again.' });
   }
 };

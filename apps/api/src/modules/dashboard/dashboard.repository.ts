@@ -7,13 +7,7 @@ export class DashboardRepository {
     const startTime = Date.now();
     const now = new Date();
 
-    // Query household timezone if available
-    const setting = await prisma.setting.findFirst({
-      where: { householdId, softDelete: false },
-      select: { timeZone: true },
-    });
-
-    // Month boundary calculation
+    // Month boundary calculation (no unnecessary sequential setting query before parallel aggregate)
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
     const groceryExpiryLimit = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
 

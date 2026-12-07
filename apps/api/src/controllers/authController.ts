@@ -10,9 +10,11 @@ import {
   compareToken
 } from '../utils/jwt';
 import { verifyGoogleIdToken } from '../services/googleAuthService';
+import { verifyFirebaseIdToken } from '../services/firebaseAuthService';
 import { generateCryptographicOTP, sendMobileSMS } from '../services/smsService';
 import { emailService } from '../services/emailService';
-import { AuthenticatedRequest } from '../middleware/auth';
+import { AuthenticatedRequest, invalidateAuthCache } from '../middleware/auth';
+import { canViewHouseholdFinancials } from '../utils/permissions';
 import { normalizePhone, phoneLookupVariants } from '../utils/phone';
 import { checkOTPSendAbuse, checkOTPVerifyLockout } from '../infrastructure/rate-limit';
 import { config } from '../config';
@@ -399,7 +401,7 @@ export const requestPhoneOTP = async (req: AuthenticatedRequest, res: Response) 
       return res.status(400).json({ error: 'Enter a valid 10-digit mobile number' });
     }
 
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
     const abuseCheck = await checkOTPSendAbuse(ip, identifier);
     if (!abuseCheck.allowed) {
       return res.status(429).json({ error: abuseCheck.reason });
@@ -482,25 +484,20 @@ export const verifyPhoneOTP = async (req: AuthenticatedRequest, res: Response) =
       return res.status(400).json({ error: 'Enter a valid 10-digit mobile number' });
     }
 
-    // 1. Verify if client already authenticated via Google Firebase Phone Auth
+    // 1. Cryptographically verify Firebase Phone Auth ID token against Google's RS256 public certs
     let isFirebaseVerified = false;
     if (firebaseToken && typeof firebaseToken === 'string') {
       try {
-        const decoded: any = jwt.decode(firebaseToken);
-        if (
-          decoded &&
-          decoded.aud === 'homemind-96a21' &&
-          decoded.iss === 'https://securetoken.google.com/homemind-96a21' &&
-          decoded.phone_number
-        ) {
-          const tokenPhone = normalizePhone(decoded.phone_number);
+        const verifiedFirebase = await verifyFirebaseIdToken(firebaseToken);
+        if (verifiedFirebase.phoneNumber) {
+          const tokenPhone = normalizePhone(verifiedFirebase.phoneNumber);
           if (tokenPhone === identifier) {
             isFirebaseVerified = true;
-            console.log(`[AUTH:FIREBASE_PHONE] Verified Google Firebase token for ${identifier}`);
+            console.log(`[AUTH:FIREBASE_PHONE] Cryptographically verified Firebase token for ${identifier}`);
           }
         }
       } catch (e: any) {
-        console.warn('[AUTH:FIREBASE_PHONE] Token decode failed:', e.message);
+        console.warn('[AUTH:FIREBASE_PHONE] Token verification failed:', e.message);
       }
     }
 
@@ -547,14 +544,12 @@ export const verifyPhoneOTP = async (req: AuthenticatedRequest, res: Response) =
     if (currentUserId) {
       // User is authenticated (e.g. from Onboarding modal or Profile), link phone number directly
       const existingWithPhone = await prisma.user.findFirst({
-        where: { phoneNumber: { in: phoneLookupVariants(identifier) }, NOT: { id: currentUserId } }
+        where: { phoneNumber: { in: phoneLookupVariants(identifier) }, softDelete: false, NOT: { id: currentUserId } }
       });
       if (existingWithPhone) {
-        // Clear phone from duplicate record to prevent constraint conflict
-        await prisma.user.update({
-          where: { id: existingWithPhone.id },
-          data: { phoneNumber: null }
-        }).catch(() => {});
+        return res.status(409).json({
+          error: 'This phone number is already linked to another account.'
+        });
       }
 
       user = await prisma.user.update({
@@ -680,7 +675,7 @@ export const requestEmailOTP = async (req: AuthenticatedRequest, res: Response) 
     if (!email || !email.includes('@')) return res.status(400).json({ error: 'Valid email address is required' });
 
     const identifier = email.toLowerCase().trim();
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
     const abuseCheck = await checkOTPSendAbuse(ip, identifier);
     if (!abuseCheck.allowed) {
       return res.status(429).json({ error: abuseCheck.reason });
@@ -900,20 +895,30 @@ export const updateProfile = async (req: AuthenticatedRequest, res: Response) =>
     const currentUser = await prisma.user.findUnique({ where: { id: userId } });
     if (!currentUser) return res.status(404).json({ error: 'User not found' });
 
-    if (email && email !== currentUser.email && currentUser.provider === 'GOOGLE') {
-      return res.status(400).json({ error: 'Email address cannot be changed on Google-authenticated accounts' });
+    if (email && email !== currentUser.email) {
+      if (currentUser.provider === 'GOOGLE') {
+        return res.status(400).json({ error: 'Email address cannot be changed on Google-authenticated accounts' });
+      }
+      const cleanNewEmail = String(email).toLowerCase().trim();
+      const emailConflict = await prisma.user.findFirst({
+        where: { email: cleanNewEmail, softDelete: false, NOT: { id: userId } }
+      });
+      if (emailConflict) {
+        return res.status(409).json({ error: 'This email address is already registered to another account' });
+      }
     }
 
-    if (phoneNumber) {
+    let sanitizedPhone = phoneNumber;
+    if (phoneNumber !== undefined && phoneNumber !== null && String(phoneNumber).trim() !== '') {
+      const normalized = normalizePhone(String(phoneNumber));
+      const variants = normalized ? phoneLookupVariants(normalized) : [String(phoneNumber).trim()];
       const conflict = await prisma.user.findFirst({
-        where: { phoneNumber, NOT: { id: userId } }
+        where: { phoneNumber: { in: variants }, softDelete: false, NOT: { id: userId } }
       });
       if (conflict) {
-        await prisma.user.update({
-          where: { id: conflict.id },
-          data: { phoneNumber: null }
-        }).catch(() => {});
+        return res.status(409).json({ error: 'This phone number is already linked to another account' });
       }
+      sanitizedPhone = normalized || String(phoneNumber).trim();
     }
 
     const updatedUser = await prisma.user.update({
@@ -921,14 +926,17 @@ export const updateProfile = async (req: AuthenticatedRequest, res: Response) =>
       data: {
         name: name !== undefined ? name : undefined,
         age: age ? parseInt(age, 10) : undefined,
-        email: email !== undefined ? email : undefined,
-        phoneNumber: phoneNumber !== undefined ? phoneNumber : undefined,
+        email: email !== undefined ? String(email).toLowerCase().trim() : undefined,
+        phoneNumber: sanitizedPhone !== undefined ? sanitizedPhone : undefined,
         avatar: avatar !== undefined ? avatar : undefined
       },
       include: { household: true }
     });
 
-    if (country || currency) {
+    invalidateAuthCache(userId);
+
+    const requesterRole = req.user?.role;
+    if ((country || currency) && (requesterRole === 'OWNER' || requesterRole === 'CO-OWNER' || requesterRole === 'ADMIN')) {
       let setting = await prisma.setting.findFirst({ where: { householdId, softDelete: false } });
       if (setting) {
         await prisma.setting.update({
@@ -1134,6 +1142,7 @@ export const logoutAllDevices = async (req: AuthenticatedRequest, res: Response)
     if (!userId) return res.status(401).json({ error: 'Unauthenticated request' });
 
     await prisma.refreshToken.deleteMany({ where: { userId } });
+    invalidateAuthCache(userId);
 
     await prisma.auditLog.create({
       data: {
@@ -1296,6 +1305,7 @@ export const deleteAccount = async (req: AuthenticatedRequest, res: Response) =>
 
     // Revoke all refresh tokens
     await prisma.refreshToken.deleteMany({ where: { userId } });
+    invalidateAuthCache(userId);
 
     // Deactivate push notification device registrations
     await prisma.deviceRegistration.updateMany({
@@ -1353,6 +1363,10 @@ export const exportPersonalData = async (req: AuthenticatedRequest, res: Respons
     const householdId = req.user?.householdId;
     if (!userId || !householdId) return res.status(401).json({ error: 'Unauthenticated' });
 
+    const role = req.user?.role;
+    const canExportHouseholdFinance = canViewHouseholdFinancials(role);
+    const isGuest = role === 'GUEST';
+
     const [user, household, tasks, expenses, bills, groceries, devices] = await Promise.all([
       prisma.user.findUnique({
         where: { id: userId },
@@ -1375,17 +1389,25 @@ export const exportPersonalData = async (req: AuthenticatedRequest, res: Respons
         },
       }),
       prisma.task.findMany({
-        where: { householdId, softDelete: false },
+        where: canExportHouseholdFinance
+          ? { householdId, softDelete: false }
+          : { householdId, softDelete: false, OR: [{ assigneeId: userId }, { creatorId: userId }] },
         select: { id: true, title: true, priority: true, status: true, dueDate: true, createdAt: true },
       }),
-      prisma.expense.findMany({
-        where: { householdId, softDelete: false },
-        select: { id: true, title: true, amount: true, category: true, date: true, createdAt: true },
-      }),
-      prisma.bill.findMany({
-        where: { householdId, softDelete: false },
-        select: { id: true, title: true, amount: true, category: true, dueDate: true, status: true },
-      }),
+      isGuest
+        ? Promise.resolve([])
+        : prisma.expense.findMany({
+            where: canExportHouseholdFinance
+              ? { householdId, softDelete: false }
+              : { householdId, userId, softDelete: false },
+            select: { id: true, title: true, amount: true, category: true, date: true, createdAt: true },
+          }),
+      canExportHouseholdFinance
+        ? prisma.bill.findMany({
+            where: { householdId, softDelete: false },
+            select: { id: true, title: true, amount: true, category: true, dueDate: true, status: true },
+          })
+        : Promise.resolve([]),
       prisma.groceryItem.findMany({
         where: { householdId, softDelete: false },
         select: { id: true, name: true, quantity: true, unit: true, category: true, minThreshold: true },

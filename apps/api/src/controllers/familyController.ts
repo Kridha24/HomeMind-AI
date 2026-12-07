@@ -1,8 +1,8 @@
 import { Response } from 'express';
 import { prisma } from '../repositories/db';
-import { AuthenticatedRequest } from '../middleware/auth';
+import { AuthenticatedRequest, invalidateAuthCache, invalidateHouseholdAuthCache } from '../middleware/auth';
 import { emitHouseholdUpdate, emitMemberUpdate } from '../services/realtimeGateway';
-import { invalidateHouseholdDashboard } from '../infrastructure/redis/redisClient';
+import { invalidateHouseholdDashboard, redis, buildCacheKey } from '../infrastructure/redis/redisClient';
 import {
   canViewHouseholdFinancials,
   canViewOtherMemberFinancials,
@@ -14,6 +14,12 @@ export const getHouseholdMembers = async (req: AuthenticatedRequest, res: Respon
   try {
     const householdId = req.user?.householdId;
     if (!householdId) return res.status(400).json({ error: 'Household context missing' });
+
+    const cacheKey = buildCacheKey('family-members', householdId);
+    const cached = await redis.get<any>(cacheKey).catch(() => null);
+    if (cached) {
+      return res.json(cached);
+    }
 
     const household = await prisma.household.findFirst({
       where: { id: householdId, softDelete: false },
@@ -38,7 +44,7 @@ export const getHouseholdMembers = async (req: AuthenticatedRequest, res: Respon
       return res.status(404).json({ error: 'Household not found' });
     }
 
-    res.json({
+    const responsePayload = {
       household: {
         id: household.id,
         name: household.name,
@@ -48,7 +54,10 @@ export const getHouseholdMembers = async (req: AuthenticatedRequest, res: Respon
         members: household.members,
       },
       members: household.members,
-    });
+    };
+
+    await redis.set(cacheKey, responsePayload, 30).catch(() => {});
+    res.json(responsePayload);
   } catch (err: any) {
     console.error('[getHouseholdMembers] Error:', err.message);
     res.status(500).json({ error: 'Failed to fetch household members.' });
@@ -98,6 +107,11 @@ export const updateMemberRole = async (req: AuthenticatedRequest, res: Response)
       return res.status(400).json({ error: 'You cannot change your own role' });
     }
 
+    // Nobody can demote or change the household OWNER's role via updateMemberRole (must use transferOwnership)
+    if (targetUser.role === 'OWNER') {
+      return res.status(403).json({ error: 'Household owner role cannot be modified directly. Use ownership transfer instead.' });
+    }
+
     // Only OWNER can modify another Admin or Co-Owner
     if ((targetUser.role === 'ADMIN' || targetUser.role === 'CO-OWNER') && requesterRole !== 'OWNER') {
       return res.status(403).json({ error: 'Only household owners can change an admin or co-owner role' });
@@ -108,6 +122,9 @@ export const updateMemberRole = async (req: AuthenticatedRequest, res: Response)
       data: { role },
       select: { id: true, name: true, email: true, role: true }
     });
+
+    invalidateAuthCache(targetUserId);
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
 
     await prisma.auditLog.create({
       data: {
@@ -192,6 +209,9 @@ export const transferOwnership = async (req: AuthenticatedRequest, res: Response
       })
     ]);
 
+    invalidateAuthCache(newOwnerId);
+    invalidateAuthCache(requesterId);
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
     emitMemberUpdate(householdId, { action: 'ownership_transferred', newOwnerId, previousOwnerId: requesterId });
     await invalidateHouseholdDashboard(householdId).catch(() => {});
 
@@ -262,8 +282,10 @@ export const removeHouseholdMember = async (req: AuthenticatedRequest, res: Resp
       }
     });
 
-    // Invalidate removed user's refresh tokens for security
+    // Invalidate removed user's refresh tokens and auth cache for security
     await prisma.refreshToken.deleteMany({ where: { userId: targetUserId } });
+    invalidateAuthCache(targetUserId);
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
 
     await prisma.auditLog.create({
       data: {
@@ -339,8 +361,10 @@ export const leaveHousehold = async (req: AuthenticatedRequest, res: Response) =
       }
     });
 
-    // Revoke refresh tokens so user gets fresh session token on next exchange
+    // Revoke refresh tokens and auth cache so user gets fresh session token on next exchange
     await prisma.refreshToken.deleteMany({ where: { userId } });
+    invalidateAuthCache(userId);
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
 
     await prisma.auditLog.create({
       data: {
@@ -417,6 +441,8 @@ export const deleteHousehold = async (req: AuthenticatedRequest, res: Response) 
       }
     });
 
+    invalidateHouseholdAuthCache(householdId);
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
     emitHouseholdUpdate(householdId, { action: 'household_deleted', householdId });
     await invalidateHouseholdDashboard(householdId).catch(() => {});
 
@@ -474,8 +500,11 @@ export const joinHouseholdWithCode = async (req: AuthenticatedRequest, res: Resp
       }
     });
 
+    invalidateAuthCache(userId);
+    await redis.del(buildCacheKey('family-members', newHousehold.id)).catch(() => {});
     emitMemberUpdate(newHousehold.id, { action: 'member_joined', user: updatedUser });
     if (currentHouseholdId) {
+      await redis.del(buildCacheKey('family-members', currentHouseholdId)).catch(() => {});
       emitMemberUpdate(currentHouseholdId, { action: 'member_left', userId });
       await invalidateHouseholdDashboard(currentHouseholdId).catch(() => {});
     }
@@ -536,6 +565,7 @@ export const regenerateInviteCode = async (req: AuthenticatedRequest, res: Respo
       }
     });
 
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
     emitHouseholdUpdate(householdId, { action: 'code_regenerated', inviteCode: newCode });
 
     res.json({
@@ -636,43 +666,38 @@ export const switchHousehold = async (req: AuthenticatedRequest, res: Response) 
     if (!userId) return res.status(400).json({ error: 'User context missing' });
     if (!targetHouseholdId) return res.status(400).json({ error: 'Target householdId is required' });
 
-    if (targetHouseholdId === currentHouseholdId) {
-      const current = await prisma.household.findFirst({ where: { id: currentHouseholdId } });
-      const currentU = await prisma.user.findUnique({ where: { id: userId } });
-      return res.json({ user: currentU, household: current });
+    // Strict tenant isolation: A user can only switch to a household they are already a verified member of.
+    // Joining another household MUST go through invite-code verification (/family/join), which enforces MEMBER role.
+    if (targetHouseholdId !== currentHouseholdId) {
+      return res.status(403).json({
+        error: 'Access denied: you are not a member of the requested household. Use an invitation code to join.',
+      });
     }
 
-    const targetHousehold = await prisma.household.findFirst({
-      where: { id: targetHouseholdId, softDelete: false }
-    });
+    const [current, currentU] = await Promise.all([
+      prisma.household.findFirst({ where: { id: currentHouseholdId, softDelete: false } }),
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, email: true, phoneNumber: true, avatar: true, role: true, householdId: true },
+      }),
+    ]);
 
-    if (!targetHousehold) {
+    if (!current || !currentU) {
       return res.status(404).json({ error: 'Household not found' });
     }
 
-    // Update user's active household
-    const updatedUser = await prisma.user.update({
-      where: { id: userId },
-      data: { householdId: targetHousehold.id }
-    });
-
-    emitMemberUpdate(targetHousehold.id, { action: 'member_joined', user: updatedUser });
-    if (currentHouseholdId) {
-      emitMemberUpdate(currentHouseholdId, { action: 'member_left', userId });
-      await invalidateHouseholdDashboard(currentHouseholdId).catch(() => {});
-    }
     const accessToken = generateAccessToken({
-      userId: updatedUser.id,
-      email: updatedUser.email || undefined,
-      role: updatedUser.role,
-      householdId: targetHousehold.id,
+      userId: currentU.id,
+      email: currentU.email || undefined,
+      role: currentU.role,
+      householdId: current.id,
     });
 
-    res.json({
+    return res.json({
       success: true,
-      message: `Switched to ${targetHousehold.name}`,
-      user: updatedUser,
-      household: targetHousehold,
+      message: `Active household confirmed: ${current.name}`,
+      user: currentU,
+      household: current,
       accessToken,
     });
   } catch (err: any) {
@@ -920,6 +945,7 @@ export const updateHouseholdName = async (req: AuthenticatedRequest, res: Respon
       }
     });
 
+    await redis.del(buildCacheKey('family-members', householdId)).catch(() => {});
     emitHouseholdUpdate(householdId, { action: 'name_updated', name: name.trim() });
     await invalidateHouseholdDashboard(householdId).catch(() => {});
 

@@ -224,7 +224,11 @@ export const updateQuantity = async (req: AuthenticatedRequest, res: Response) =
     const existing = await prisma.groceryItem.findFirst({ where: { id, householdId } });
     if (!existing) return res.status(404).json({ error: 'Item not found' });
 
-    const parsedQty = Math.max(0, parseFloat(quantity));
+    const rawQty = parseFloat(quantity);
+    if (isNaN(rawQty)) {
+      return res.status(400).json({ error: 'Valid numeric quantity is required' });
+    }
+    const parsedQty = Math.max(0, rawQty);
 
     const item = await prisma.groceryItem.update({
       where: { id },

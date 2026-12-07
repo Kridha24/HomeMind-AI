@@ -21,6 +21,7 @@ export const chat = async (req: AuthenticatedRequest, res: Response) => {
     const response = await AIOrchestrator.processMessage({
       householdId,
       userId,
+      userRole: req.user?.role,
       message: message.trim(),
       threadId,
     });
@@ -56,6 +57,7 @@ export const streamChat = async (req: AuthenticatedRequest, res: Response) => {
     const result = await AIOrchestrator.processMessage({
       householdId,
       userId,
+      userRole: req.user?.role,
       message: message.trim(),
       threadId,
     });
@@ -103,7 +105,7 @@ export const getDailySummary = async (req: AuthenticatedRequest, res: Response) 
       return res.status(401).json({ error: 'Unauthorized: Household context missing' });
     }
 
-    const ctx = await ContextManager.getHouseholdContext(householdId, userId);
+    const ctx = await ContextManager.getHouseholdContext(householdId, userId, req.user?.role);
 
     let insight = '';
     if (ctx.unpaidBills.length > 0) {
@@ -162,12 +164,13 @@ export const getThreads = async (req: AuthenticatedRequest, res: Response) => {
 export const getThreadMessages = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const householdId = req.user?.householdId;
+    const userId = req.user?.userId;
     const { threadId } = req.params;
-    if (!householdId) return res.status(401).json({ error: 'Unauthorized' });
+    if (!householdId || !userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    // Enforce tenant isolation: verify thread belongs to this household
+    // Enforce tenant & per-user ownership isolation on private AI threads
     const thread = await prisma.aIThread.findFirst({
-      where: { id: threadId, householdId },
+      where: { id: threadId, householdId, userId },
     });
     if (!thread) {
       return res.status(404).json({ error: 'Thread not found' });
@@ -188,11 +191,12 @@ export const getThreadMessages = async (req: AuthenticatedRequest, res: Response
 export const deleteThread = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const householdId = req.user?.householdId;
+    const userId = req.user?.userId;
     const { threadId } = req.params;
-    if (!householdId) return res.status(401).json({ error: 'Unauthorized' });
+    if (!householdId || !userId) return res.status(401).json({ error: 'Unauthorized' });
 
     await prisma.aIThread.deleteMany({
-      where: { id: threadId, householdId },
+      where: { id: threadId, householdId, userId },
     });
 
     res.json({ success: true, message: 'Thread cleared.' });
@@ -205,10 +209,11 @@ export const deleteThread = async (req: AuthenticatedRequest, res: Response) => 
 export const getMemories = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const householdId = req.user?.householdId;
-    if (!householdId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.user?.userId;
+    if (!householdId || !userId) return res.status(401).json({ error: 'Unauthorized' });
 
     const memories = await prisma.aIMemory.findMany({
-      where: { householdId, isActive: true },
+      where: { householdId, userId, isActive: true },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -250,11 +255,12 @@ export const createMemory = async (req: AuthenticatedRequest, res: Response) => 
 export const deleteMemory = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const householdId = req.user?.householdId;
+    const userId = req.user?.userId;
     const { id } = req.params;
-    if (!householdId) return res.status(401).json({ error: 'Unauthorized' });
+    if (!householdId || !userId) return res.status(401).json({ error: 'Unauthorized' });
 
     await prisma.aIMemory.updateMany({
-      where: { id, householdId },
+      where: { id, householdId, userId },
       data: { isActive: false },
     });
 
@@ -265,16 +271,23 @@ export const deleteMemory = async (req: AuthenticatedRequest, res: Response) => 
   }
 };
 
+const OWNER_ADMIN_ONLY_TOOLS = new Set(['delete_task', 'get_spending_summary', 'get_household_summary']);
+
 export const executeConfirmedAction = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const householdId = req.user?.householdId;
     const userId = req.user?.userId;
+    const role = req.user?.role || 'MEMBER';
     if (!householdId || !userId) return res.status(401).json({ error: 'Unauthorized' });
 
     const { tool, args } = req.body;
-    if (!tool) return res.status(400).json({ error: 'Tool name is required.' });
+    if (!tool || typeof tool !== 'string') return res.status(400).json({ error: 'Tool name is required.' });
 
-    const ctx = await ContextManager.getHouseholdContext(householdId, userId);
+    if (OWNER_ADMIN_ONLY_TOOLS.has(tool) && !['OWNER', 'CO-OWNER', 'ADMIN'].includes(role)) {
+      return res.status(403).json({ error: `Forbidden: insufficient permissions to execute tool "${tool}"` });
+    }
+
+    const ctx = await ContextManager.getHouseholdContext(householdId, userId, role);
     const execCtx = {
       householdId,
       userId,
