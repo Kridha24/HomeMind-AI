@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Wallet, DollarSign, Calendar, Tag, Sparkles, Check, Edit3 } from 'lucide-react';
 import apiClient from '../../services/apiClient';
+import { queryClient } from '../../queryClient';
 import { useSettingStore } from '../../stores/useSettingStore';
 
 interface AddIncomeModalProps {
@@ -84,6 +85,14 @@ export const AddIncomeModal: React.FC<AddIncomeModalProps> = ({
         });
       }
 
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['incomes'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboardIncomes'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] }),
+        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+        queryClient.invalidateQueries({ queryKey: ['transactionStats'] }),
+        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+      ]);
       onSuccess?.();
       onClose();
     } catch (err: any) {

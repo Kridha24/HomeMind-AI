@@ -24,7 +24,15 @@ export function useGroceries() {
       const list = Array.isArray(res.data) ? res.data : res.data?.items || [];
       return list;
     },
-    staleTime: 1000 * 20, // 20 seconds fresh
+    initialData: () => {
+      const dashCached: any = queryClient.getQueryData(['dashboardGroceries', householdId]);
+      if (!dashCached) return undefined;
+      return Array.isArray(dashCached) ? dashCached : dashCached?.items;
+    },
+    initialDataUpdatedAt: () => {
+      return queryClient.getQueryState(['dashboardGroceries', householdId])?.dataUpdatedAt;
+    },
+    staleTime: 1000 * 120, // 2 minutes fresh (invalidated immediately on mutations/socket)
     enabled: Boolean(householdId),
   });
 

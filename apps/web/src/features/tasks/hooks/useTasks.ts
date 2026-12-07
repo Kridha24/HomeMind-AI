@@ -25,7 +25,7 @@ export function useTasks() {
       if (Array.isArray(res.data?.tasks)) return res.data.tasks;
       return [];
     },
-    staleTime: 1000 * 20, // 20 seconds fresh
+    staleTime: 1000 * 120, // 2 minutes fresh (invalidated immediately on mutations/socket)
     enabled: Boolean(householdId),
   });
 

@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../../../middleware/auth';
 import { TransactionService } from './transaction.service';
+import { redis, buildCacheKey } from '../../../infrastructure/redis/redisClient';
 import {
   TransactionNotFoundError,
   UnauthorizedTransactionAccessError,
@@ -57,7 +58,7 @@ export class TransactionController {
         return res.status(401).json({ error: 'Authentication and household context required' });
       }
 
-      const result = await TransactionService.getTransactions(householdId, userId, role, {
+      const queryParams = {
         status: req.query.status as string,
         type: req.query.type as string,
         search: req.query.search as string,
@@ -72,7 +73,18 @@ export class TransactionController {
         sortOrder: req.query.sortOrder as any,
         limit: req.query.limit ? Number(req.query.limit) : undefined,
         offset: req.query.offset ? Number(req.query.offset) : undefined,
-      });
+      };
+
+      // Fast household+user+query cache (45s TTL, auto-invalidated on any write)
+      const qSig = JSON.stringify(queryParams);
+      const cacheKey = buildCacheKey('transactions', householdId, userId, role, qSig);
+      const cached = await redis.get<any>(cacheKey).catch(() => null);
+      if (cached) {
+        return res.json(cached);
+      }
+
+      const result = await TransactionService.getTransactions(householdId, userId, role, queryParams);
+      await redis.set(cacheKey, result, 45).catch(() => {});
 
       return res.json(result);
     } catch (err: any) {
@@ -148,7 +160,14 @@ export class TransactionController {
         return res.status(401).json({ error: 'Authentication and household context required' });
       }
 
+      const cacheKey = buildCacheKey('transaction-stats', householdId, userId, role);
+      const cached = await redis.get<any>(cacheKey).catch(() => null);
+      if (cached) {
+        return res.json(cached);
+      }
+
       const stats = await TransactionService.getStats(householdId, userId, role);
+      await redis.set(cacheKey, stats, 45).catch(() => {});
       return res.json(stats);
     } catch (err: any) {
       console.error('[TransactionController.getTransactionStats] Error:', err.message);

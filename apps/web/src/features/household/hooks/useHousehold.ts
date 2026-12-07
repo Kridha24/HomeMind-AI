@@ -35,7 +35,7 @@ export function useHousehold() {
         members: res.data?.household?.members || res.data?.members || [],
       };
     },
-    staleTime: 1000 * 30, // 30 seconds
+    staleTime: 1000 * 120, // 2 minutes
     enabled: Boolean(householdId),
   });
 
@@ -61,7 +61,7 @@ export function useHousehold() {
         return [];
       }
     },
-    staleTime: 1000 * 30,
+    staleTime: 1000 * 120,
     enabled: Boolean(householdId),
   });
 
@@ -90,7 +90,7 @@ export function useHousehold() {
       const res = await apiClient.get('/tasks');
       return Array.isArray(res.data) ? res.data : res.data?.tasks || [];
     },
-    staleTime: 1000 * 20,
+    staleTime: 1000 * 120,
     enabled: Boolean(householdId),
   });
 
@@ -100,7 +100,7 @@ export function useHousehold() {
       const res = await apiClient.get('/inventory');
       return Array.isArray(res.data) ? res.data : res.data?.items || [];
     },
-    staleTime: 1000 * 20,
+    staleTime: 1000 * 120,
     enabled: Boolean(householdId),
   });
 
@@ -110,7 +110,7 @@ export function useHousehold() {
       const res = await apiClient.get('/bills');
       return Array.isArray(res.data) ? res.data : res.data?.bills || [];
     },
-    staleTime: 1000 * 20,
+    staleTime: 1000 * 120,
     enabled: Boolean(householdId),
   });
 

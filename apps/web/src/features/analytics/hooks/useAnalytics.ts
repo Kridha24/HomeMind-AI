@@ -27,7 +27,7 @@ export function useAnalytics({ period, startDate, endDate, enabled = true }: Use
       return res.data;
     },
     enabled: !!householdId && enabled,
-    staleTime: 30 * 1000,
+    staleTime: 2 * 60 * 1000,
     retry: 2,
   });
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import {
   CreditCard,
   Wallet,
@@ -100,12 +101,8 @@ export const FinanceWorkspace: React.FC = () => {
   const [isFilterTrayOpen, setIsFilterTrayOpen] = useState(false);
   const [isBreakdownOpen, setIsBreakdownOpen] = useState(true);
 
-  // Data Loading State
-  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
-  const [stats, setStats] = useState<any>(null);
-  const [totalCount, setTotalCount] = useState(0);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isError, setIsError] = useState(false);
+  // React Query client for instant cached navigation & cross-module invalidation
+  const queryClient = useQueryClient();
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Sync URL search params
@@ -193,43 +190,71 @@ export const FinanceWorkspace: React.FC = () => {
     return {};
   }, [filters.period]);
 
-  // Fetch transactions from API
-  const fetchTransactions = useCallback(async () => {
-    if (!household?.id) return;
-    try {
-      setIsLoading(true);
-      setIsError(false);
+  const trimmedSearch = debouncedSearch.trim();
+  const txQueryKey = useMemo(
+    () => [
+      'transactions',
+      household?.id,
+      filters.period,
+      filters.type,
+      filters.source,
+      filters.category,
+      filters.status,
+      trimmedSearch,
+    ],
+    [household?.id, filters.period, filters.type, filters.source, filters.category, filters.status, trimmedSearch]
+  );
 
+  // Cached React Query fetches (instant paint on section switch, no skeleton flash on revisit)
+  const {
+    data: txResponse,
+    isPending: isTxPending,
+    isError: isTxError,
+  } = useQuery({
+    queryKey: txQueryKey,
+    queryFn: async () => {
       const params: any = {
         limit: 100,
-        search: debouncedSearch.trim() || undefined,
+        search: trimmedSearch || undefined,
         type: filters.type !== 'ALL' ? filters.type : undefined,
         source: filters.source !== 'ALL' ? filters.source : undefined,
         category: filters.category !== 'ALL' ? filters.category : undefined,
         status: filters.status !== 'ALL' ? filters.status : undefined,
         ...dateRange,
       };
+      const res = await apiClient.get('/transactions', { params });
+      return res.data;
+    },
+    enabled: Boolean(household?.id),
+    staleTime: 2 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
 
-      const [txRes, statsRes] = await Promise.all([
-        apiClient.get('/transactions', { params }),
-        apiClient.get('/transactions/stats'),
-      ]);
+  const { data: statsData } = useQuery({
+    queryKey: ['transactionStats', household?.id],
+    queryFn: async () => {
+      const res = await apiClient.get('/transactions/stats');
+      return res.data || null;
+    },
+    enabled: Boolean(household?.id),
+    staleTime: 2 * 60 * 1000,
+  });
 
-      const fetchedTx = txRes.data?.transactions || [];
-      setTransactions(fetchedTx);
-      setTotalCount(txRes.data?.total || fetchedTx.length);
-      setStats(statsRes.data || null);
-    } catch (err) {
-      console.error('Failed to load transactions:', err);
-      setIsError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [household?.id, debouncedSearch, filters.type, filters.source, filters.category, filters.status, dateRange]);
+  const transactions: TransactionItem[] = txResponse?.transactions || [];
+  const totalCount: number = txResponse?.total ?? transactions.length;
+  const stats = statsData ?? null;
+  const isLoading = isTxPending && !txResponse;
+  const isError = isTxError && !txResponse;
 
-  useEffect(() => {
-    fetchTransactions();
-  }, [fetchTransactions]);
+  const fetchTransactions = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['transactionStats'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] }),
+      queryClient.invalidateQueries({ queryKey: ['incomes'] }),
+      queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+    ]);
+  }, [queryClient]);
 
   // Extract distinct category list
   const availableCategories = useMemo(() => {
@@ -646,43 +671,53 @@ export const FinanceWorkspace: React.FC = () => {
         reducedMotion={reducedMotion}
       />
 
-      {/* 8. Modals */}
-      <EditTransactionModal
-        isOpen={Boolean(transactionToEdit)}
-        transaction={transactionToEdit}
-        onClose={() => setTransactionToEdit(null)}
-        onSave={handleSaveEdit}
-        availableCategories={availableCategories}
-      />
+      {/* 8. Modals (mounted only when open for faster section render) */}
+      {Boolean(transactionToEdit) && (
+        <EditTransactionModal
+          isOpen={Boolean(transactionToEdit)}
+          transaction={transactionToEdit}
+          onClose={() => setTransactionToEdit(null)}
+          onSave={handleSaveEdit}
+          availableCategories={availableCategories}
+        />
+      )}
 
-      <DeleteConfirmModal
-        isOpen={Boolean(transactionToDelete)}
-        transaction={transactionToDelete}
-        onClose={() => setTransactionToDelete(null)}
-        onConfirm={handleConfirmDelete}
-        isDeleting={isDeleting}
-      />
+      {Boolean(transactionToDelete) && (
+        <DeleteConfirmModal
+          isOpen={Boolean(transactionToDelete)}
+          transaction={transactionToDelete}
+          onClose={() => setTransactionToDelete(null)}
+          onConfirm={handleConfirmDelete}
+          isDeleting={isDeleting}
+        />
+      )}
 
-      <AddExpenseModal
-        isOpen={isAddExpenseOpen}
-        onClose={() => setIsAddExpenseOpen(false)}
-        onSuccess={() => {
-          fetchTransactions();
-        }}
-      />
+      {isAddExpenseOpen && (
+        <AddExpenseModal
+          isOpen={isAddExpenseOpen}
+          onClose={() => setIsAddExpenseOpen(false)}
+          onSuccess={() => {
+            fetchTransactions();
+          }}
+        />
+      )}
 
-      <AddIncomeModal
-        isOpen={isAddIncomeOpen}
-        onClose={() => setIsAddIncomeOpen(false)}
-        onSuccess={() => {
-          fetchTransactions();
-        }}
-      />
+      {isAddIncomeOpen && (
+        <AddIncomeModal
+          isOpen={isAddIncomeOpen}
+          onClose={() => setIsAddIncomeOpen(false)}
+          onSuccess={() => {
+            fetchTransactions();
+          }}
+        />
+      )}
 
-      <SmsDebugModal
-        isOpen={isDebugModalOpen}
-        onClose={() => setIsDebugModalOpen(false)}
-      />
+      {isDebugModalOpen && (
+        <SmsDebugModal
+          isOpen={isDebugModalOpen}
+          onClose={() => setIsDebugModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

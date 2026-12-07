@@ -57,6 +57,7 @@ import { socketService } from './services/socketService';
 import { SmsSyncManager } from './services/sms/smsSyncManager';
 import { nativePushService } from './services/nativePushService';
 import apiClient from './services/apiClient';
+import { prewarmPrimaryWorkspaces } from './utils/routePrefetch';
 
 // ─── Protected Route ─────────────────────────────────────────────────────────
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -107,7 +108,7 @@ function AppShell() {
   const navigate = useNavigate();
 
   const { fetchSettings, theme, sidebarCollapsed } = useSettingStore();
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, household, user } = useAuthStore();
   const { totalUnread } = useRealtimeNotifications();
 
   // Global WebRTC Call Manager & Incoming Listener
@@ -150,6 +151,12 @@ function AppShell() {
       }
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated && household?.id) {
+      prewarmPrimaryWorkspaces(household.id, user?.id, user?.role);
+    }
+  }, [isAuthenticated, household?.id, user?.id, user?.role]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;

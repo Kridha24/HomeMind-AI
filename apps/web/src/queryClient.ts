@@ -4,8 +4,8 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      staleTime: 60_000, // 60s — instant navigation between workspace tabs without redundant fetches
-      gcTime: 10 * 60_000, // Keep warm cache for 10 minutes
+      staleTime: 2 * 60_000, // 2m — instant navigation between workspace sections without redundant fetches
+      gcTime: 15 * 60_000, // Keep warm cache for 15 minutes
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     },

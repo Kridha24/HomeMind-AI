@@ -107,7 +107,7 @@ export const BillsWorkspace: React.FC = () => {
       const list = Array.isArray(res.data) ? res.data : res.data?.bills || [];
       return list;
     },
-    staleTime: 1000 * 30, // 30s fresh
+    staleTime: 1000 * 120, // 2m fresh (invalidated immediately on mutations)
   });
 
   // Calculate Real Summary Metrics

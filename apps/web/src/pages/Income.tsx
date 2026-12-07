@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Wallet, Plus, Trash2, Edit3, ArrowUpRight, TrendingUp, Sparkles, Filter, Calendar } from 'lucide-react';
 import apiClient from '../services/apiClient';
+import { useAuthStore } from '../stores/useAuthStore';
 import { useSettingStore } from '../stores/useSettingStore';
 import { EmptyState } from '../components/common/EmptyState';
 import { AddIncomeModal } from '../components/common/AddIncomeModal';
@@ -18,30 +20,44 @@ interface IncomeRecord {
 }
 
 export const Income: React.FC = () => {
-  const [incomes, setIncomes] = useState<IncomeRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { household, user } = useAuthStore();
   const [showModal, setShowModal] = useState(false);
   const [editingIncome, setEditingIncome] = useState<IncomeRecord | null>(null);
 
   const { format, currencySymbol } = useSettingStore();
 
-  const fetchIncomes = async () => {
-    try {
-      setLoading(true);
+  const { data: incomes = [], isPending } = useQuery<IncomeRecord[]>({
+    queryKey: ['incomes', household?.id],
+    queryFn: async () => {
       const res = await apiClient.get('/income');
-      const list = Array.isArray(res.data) ? res.data : res.data?.incomes || [];
-      setIncomes(list);
-    } catch (e) {
-      console.error('Failed to load incomes', e);
-      setIncomes([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+      return Array.isArray(res.data) ? res.data : res.data?.incomes || [];
+    },
+    enabled: Boolean(household?.id),
+    staleTime: 2 * 60 * 1000,
+    initialData: () => {
+      // Reuse income list already fetched by Dashboard for 0ms first-paint navigation
+      const dashCached: any = queryClient.getQueryData(['dashboardIncomes', household?.id, user?.id, user?.role]);
+      if (!dashCached) return undefined;
+      return Array.isArray(dashCached) ? dashCached : dashCached?.incomes;
+    },
+    initialDataUpdatedAt: () => {
+      return queryClient.getQueryState(['dashboardIncomes', household?.id, user?.id, user?.role])?.dataUpdatedAt;
+    },
+  });
 
-  useEffect(() => {
-    fetchIncomes();
-  }, []);
+  const loading = isPending && incomes.length === 0;
+
+  const fetchIncomes = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['incomes'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboardIncomes'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] }),
+      queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['transactionStats'] }),
+      queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+    ]);
+  };
 
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to delete this income record?')) return;

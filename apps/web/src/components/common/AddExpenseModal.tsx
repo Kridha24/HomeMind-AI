@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, CreditCard, Plus, RefreshCw, Calendar, Tag, DollarSign, Receipt, Sparkles, Edit3, Check } from 'lucide-react';
 import apiClient from '../../services/apiClient';
+import { queryClient } from '../../queryClient';
 import { useSettingStore } from '../../stores/useSettingStore';
 
 interface AddExpenseModalProps {
@@ -92,6 +93,13 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         });
       }
 
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+        queryClient.invalidateQueries({ queryKey: ['transactionStats'] }),
+        queryClient.invalidateQueries({ queryKey: ['expenses'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] }),
+        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+      ]);
       if (onSuccess) onSuccess();
       onClose();
     } catch (err: any) {

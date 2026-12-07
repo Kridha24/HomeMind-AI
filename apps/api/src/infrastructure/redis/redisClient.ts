@@ -268,6 +268,8 @@ export async function invalidateHouseholdDashboard(householdId: string): Promise
     redis.invalidatePattern(`*homemind:v1:dashboard:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:expenses:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:incomes:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:transactions:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:transaction-stats:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:bills:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:inventory:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:tasks:${householdId}*`),
