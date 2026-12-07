@@ -112,12 +112,14 @@ export class CopilotService {
   public static async processMessage(req: CopilotProcessRequest): Promise<CopilotResponse> {
     const { householdId, userId, message, threadId, idempotencyKey } = req;
 
-    // 1. Live Household Context (always authenticated & role-scoped server-side)
-    const ctx = await ContextManager.getHouseholdContext(householdId, userId, req.userRole || 'MEMBER');
-    const members = await prisma.user.findMany({
-      where: { householdId, isActive: true },
-      select: { id: true, name: true },
-    });
+    // 1. Fetch household context & active members in parallel (cuts sequential DB round-trips)
+    const [ctx, members] = await Promise.all([
+      ContextManager.getHouseholdContext(householdId, userId, req.userRole || 'MEMBER'),
+      prisma.user.findMany({
+        where: { householdId, isActive: true },
+        select: { id: true, name: true },
+      }),
+    ]);
 
     const execCtx: CopilotExecutionContext = {
       householdId,
@@ -288,21 +290,20 @@ ${memoriesStr}`;
             }
           }
 
-          await prisma.aIMessage.create({
-            data: {
-              threadId: activeThreadId,
-              role: 'user',
-              content: message,
-            },
-          });
-
-          await prisma.aIMessage.create({
-            data: {
-              threadId: activeThreadId,
-              role: 'assistant',
-              content: geminiRes.answer,
-              toolCalls: geminiRes.toolCallsExecuted.length > 0 ? JSON.stringify(geminiRes.toolCallsExecuted) : null,
-            },
+          await prisma.aIMessage.createMany({
+            data: [
+              {
+                threadId: activeThreadId,
+                role: 'user',
+                content: message,
+              },
+              {
+                threadId: activeThreadId,
+                role: 'assistant',
+                content: geminiRes.answer,
+                toolCalls: geminiRes.toolCallsExecuted.length > 0 ? JSON.stringify(geminiRes.toolCallsExecuted) : null,
+              },
+            ],
           });
         } catch (err) {
           console.warn('[CopilotService] Failed to persist thread/messages for Gemini:', err);

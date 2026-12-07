@@ -393,13 +393,16 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
                   </div>
                 )}
 
-                {/* Clarification Required Pill Options */}
+                {/* Clarification Required Pill Options (avoid duplicating text already shown in bubble) */}
                 {m.clarificationRequired && (
-                  <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 text-xs space-y-2 mt-2">
-                    <p className="text-primary text-xs font-semibold">
-                      {m.clarificationRequired.question}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 pt-1">
+                  <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 text-xs space-y-2 mt-2">
+                    {m.clarificationRequired.question &&
+                      m.clarificationRequired.question.trim() !== m.text.trim() && (
+                        <p className="text-primary text-xs font-semibold">
+                          {m.clarificationRequired.question}
+                        </p>
+                      )}
+                    <div className="flex flex-wrap gap-1.5">
                       {m.clarificationRequired.options.map((opt, oIdx) => (
                         <button
                           key={oIdx}

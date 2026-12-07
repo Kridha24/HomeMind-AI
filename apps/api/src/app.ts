@@ -14,6 +14,7 @@ import { maintenanceModeMiddleware } from './infrastructure/flags';
 import { config } from './config';
 import { prisma } from './repositories/db';
 import { isOriginAllowed } from './utils/cors';
+import { GeminiService } from './services/ai/geminiService';
 
 const app = express();
 
@@ -125,6 +126,7 @@ app.get('/health/ready', async (req: Request, res: Response) => {
     dependencies: {
       database: dbStatus,
       redis: redisStatus,
+      gemini: GeminiService.isConfigured() ? 'configured' : 'missing',
     },
     timestamp: new Date().toISOString(),
     requestId: req.requestId,

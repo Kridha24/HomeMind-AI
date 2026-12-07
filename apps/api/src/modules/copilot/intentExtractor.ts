@@ -408,9 +408,36 @@ export class IntentExtractor {
     }
 
     // =========================================================================
-    // 3. BORROWED MONEY AMBIGUITY CHECK
-    // Example: "bhaiya se 4000 liya" (without explicit "income me add karo")
+    // 3. BORROWED MONEY / LOAN HANDLING (Confirmed vs Ambiguous)
     // =========================================================================
+    // 3a. Confirmed borrowed/loan recording (prevents infinite clarification loop when user
+    // clicks "Record as Borrowed / Loan" or explicitly states "as a loan" / "loan from X")
+    const isConfirmedBorrowedLoan =
+      lower.startsWith('borrowed liability') ||
+      lower.includes('record as borrowed') ||
+      /\b(as\s+a\s+loan|as\s+loan|loan\s+from|borrowed\s+from|udhar\s+from)\b/i.test(lower);
+
+    if (isConfirmedBorrowedLoan) {
+      const amount = this.parseAmount(raw) || 0;
+      if (amount > 0) {
+        const fromMatch = raw.match(/\bfrom\s+([a-zA-Z][a-zA-Z\s]{1,30}?)(?:\s+(?:as|for|in|on|today|yesterday)\b|$)/i);
+        const lender = fromMatch ? fromMatch[1].trim() : '';
+        const title = lender ? `Loan from ${lender}` : 'Borrowed Money / Loan';
+        return {
+          tool: 'createIncome',
+          args: {
+            title,
+            amount,
+            source: 'Loan / Borrowed',
+            date: this.parseDate(raw).toISOString(),
+          },
+          riskLevel: 'LOW',
+          confidence: 0.95,
+        };
+      }
+    }
+
+    // 3b. Ambiguous borrowed phrase: "bhaiya se 4000 liya" (without explicit income or loan confirmation)
     const isBorrowedPhrase =
       ((/\bse\b/i.test(lower) && /\b(liya|liye|udhar)\b/i.test(lower)) ||
         lower.includes('udhar') ||
@@ -422,6 +449,8 @@ export class IntentExtractor {
 
     if (isBorrowedPhrase) {
       const amount = this.parseAmount(raw) || 0;
+      const fromMatch = raw.match(/\bfrom\s+([a-zA-Z][a-zA-Z\s]{1,30}?)(?:\s|$)/i);
+      const lenderSuffix = fromMatch ? ` from ${fromMatch[1].trim()}` : '';
       return {
         tool: 'createIncome',
         args: { amount, isBorrowed: true },
@@ -432,11 +461,11 @@ export class IntentExtractor {
         clarificationOptions: [
           {
             label: 'Record as Income',
-            actionPayload: `${amount} income me add kar do bhaiya se liya tha`,
+            actionPayload: `${amount} income me add kar do${lenderSuffix || ' bhaiya se liya tha'}`,
           },
           {
             label: 'Record as Borrowed / Loan',
-            actionPayload: `Borrowed liability: ₹${amount}`,
+            actionPayload: `Borrowed liability: ₹${amount}${lenderSuffix}`,
           },
         ],
       };

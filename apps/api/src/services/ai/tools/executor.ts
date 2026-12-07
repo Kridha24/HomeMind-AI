@@ -1,4 +1,5 @@
 import { prisma } from '../../../repositories/db';
+import { invalidateHouseholdDashboard } from '../../../infrastructure/redis/redisClient';
 
 export interface ToolExecutionContext {
   householdId: string;
@@ -348,6 +349,8 @@ export class ToolExecutor {
             },
           });
 
+          await invalidateHouseholdDashboard(householdId).catch(() => {});
+
           return {
             tool: toolName,
             success: true,
@@ -368,8 +371,11 @@ export class ToolExecutor {
               amount: parseFloat(args.amount) || 0,
               source: args.source || 'Salary',
               date: new Date(),
+              createdBy: userId,
             },
           });
+
+          await invalidateHouseholdDashboard(householdId).catch(() => {});
 
           return {
             tool: toolName,

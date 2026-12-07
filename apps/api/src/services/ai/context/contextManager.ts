@@ -1,5 +1,6 @@
 import { prisma } from '../../../repositories/db';
 import { canViewHouseholdFinancials } from '../../../utils/permissions';
+import { redis, buildCacheKey } from '../../../infrastructure/redis/redisClient';
 
 export interface HouseholdAIContext {
   userName: string;
@@ -45,6 +46,10 @@ export class ContextManager {
     userId: string,
     userRole: string = 'OWNER'
   ): Promise<HouseholdAIContext> {
+    const cacheKey = buildCacheKey('ai-context', householdId, userId, userRole);
+    const cached = await redis.get<HouseholdAIContext>(cacheKey).catch(() => null);
+    if (cached) return cached;
+
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -135,7 +140,7 @@ export class ContextManager {
         date: new Date(e.date).toISOString().split('T')[0],
       }));
 
-    return {
+    const ctxResult: HouseholdAIContext = {
       userName: user?.name || 'Household User',
       householdName: household?.name || 'HomeMind Household',
       currencySymbol,
@@ -169,6 +174,9 @@ export class ContextManager {
       appliancesCount,
       medicinesCount,
     };
+
+    await redis.set(cacheKey, ctxResult, 20).catch(() => {});
+    return ctxResult;
   }
 
   static formatContextForPrompt(ctx: HouseholdAIContext): string {

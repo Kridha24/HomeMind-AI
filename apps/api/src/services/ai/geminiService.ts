@@ -1,5 +1,6 @@
 import { config } from '../../config';
 import { ToolExecutor, ToolResult } from './tools/executor';
+import { invalidateHouseholdDashboard } from '../../infrastructure/redis/redisClient';
 
 export interface GeminiHouseholdChatResponse {
   answer: string;
@@ -51,11 +52,15 @@ YOUR CORE IDENTITY & CAPABILITIES:
    - For queries like "aaj ka kharcha explain kro", list the exact items spent today, amounts, and categories with friendly commentary.
 
 3. SMART ACTIONS & TOOL EXECUTION:
-   - ONLY call functions (add_expense, add_shopping_item, create_task, save_memory) when appropriate:
-     • 'add_expense': When user logs a purchase (e.g. "egg 207 rs add krdo", "dosto ke sath 1200 ka dinner", "petrol 500"). Intelligently assign the right category: "Food & Dining", "Groceries", "Transportation", "Utilities", "Health & Medicine", "Shopping", "Housing & Rent", "Bills & Recharge", "Entertainment", "General".
+   - ONLY call functions (add_expense, add_income, add_shopping_item, create_task, update_task_status, mark_bill_paid, save_memory) when appropriate:
+     • 'add_expense': ONLY when user SPENT / PAID money (e.g. "egg 207 rs add krdo", "dosto ke sath 1200 ka dinner", "petrol 500"). Intelligently assign the right category: "Food & Dining", "Groceries", "Transportation", "Utilities", "Health & Medicine", "Shopping", "Housing & Rent", "Bills & Recharge", "Entertainment", "General".
+     • 'add_income': When user RECEIVED money, salary, gift, allowance, OR borrowed money/loan (e.g. "salary 40k aayi", "add 1000rs as a loan from sanjeev", "mummy ne 5000 diye"). NEVER log a received loan as an expense — use 'add_income' with source "Loan / Borrowed" and clear title like "Loan from Sanjeev".
      • 'add_shopping_item': When user wants an item added to the grocery/shopping checklist (e.g. "add milk to shopping", "bread le aana").
      • 'create_task': When user wants to set a chore or reminder (e.g. "remind me to pay rent", "clean AC filter on Sunday").
-     • 'save_memory': When the user shares any personal preference, habit, household rule, diet, salary/income, family detail, or future goal (e.g. "meri salary 35k hai", "hum vegetarian hai", "mujhe black coffee pasand hai", "sunday ko market jaate hai", "note karlo ki mera goal 10k save karna hai"). Call this so it is permanently remembered in the database for all future sessions!
+     • 'update_task_status': When user marks a task done/completed.
+     • 'mark_bill_paid': When user says they paid an existing household bill.
+     • 'save_memory': When the user shares any personal preference, habit, household rule, diet, salary/income, family detail, or future goal. Call this so it is permanently remembered in the database for all future sessions!
+   - NEVER repeat the same clarification question twice if the user already answered or explicitly told you what to record.
    - For all other questions, explanations, discussions, advice, or general conversation, DO NOT call functions — answer directly, helpfully, and conversationally!
 
 4. LONG-TERM MEMORY & DEEP USER UNDERSTANDING:
@@ -100,6 +105,23 @@ ${householdContextSummary || 'Active family household'}
         },
       },
       {
+        name: 'add_income',
+        description: 'Records received money, salary, family support, gift, or a received loan/borrowed amount for the household.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Short description (e.g. "Loan from Sanjeev", "Monthly Salary", "Gift from Mom")' },
+            amount: { type: 'NUMBER', description: 'Numeric amount received (e.g. 1000)' },
+            source: {
+              type: 'STRING',
+              enum: ['Salary', 'Loan / Borrowed', 'Gift / Allowance', 'Freelance', 'Business', 'Other'],
+              description: 'Source category of the received money.',
+            },
+          },
+          required: ['title', 'amount', 'source'],
+        },
+      },
+      {
         name: 'add_shopping_item',
         description: 'Adds an item to the household grocery/pantry shopping checklist.',
         parameters: {
@@ -123,6 +145,29 @@ ${householdContextSummary || 'Active family household'}
             priority: { type: 'STRING', enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] },
           },
           required: ['title'],
+        },
+      },
+      {
+        name: 'update_task_status',
+        description: 'Marks a household task as COMPLETED, IN_PROGRESS, or PENDING.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            taskTitleOrId: { type: 'STRING', description: 'Task title or ID to update' },
+            status: { type: 'STRING', enum: ['PENDING', 'IN_PROGRESS', 'COMPLETED'] },
+          },
+          required: ['taskTitleOrId', 'status'],
+        },
+      },
+      {
+        name: 'mark_bill_paid',
+        description: 'Marks an existing household utility or rent bill as PAID.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            billTitleOrId: { type: 'STRING', description: 'Bill title or ID to mark as paid' },
+          },
+          required: ['billTitleOrId'],
         },
       },
       {
@@ -215,7 +260,8 @@ ${householdContextSummary || 'Active family household'}
             res = attempt;
             break;
           } else {
-            console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status}`);
+            const errPreview = (await attempt.text().catch(() => '')).slice(0, 220);
+            console.warn(`[GeminiService] model ${model} attempt failed status=${attempt.status} detail=${errPreview}`);
           }
         } catch (fetchErr: any) {
           console.warn(`[GeminiService] model ${model} fetch error: ${fetchErr?.message || fetchErr}`);
@@ -253,6 +299,8 @@ ${householdContextSummary || 'Active family household'}
             if (!initialAnswer) {
               if (fnName === 'add_expense') {
                 initialAnswer = `Done bhai! Recorded **${currencySymbol}${fnArgs.amount}** for **"${fnArgs.title}"** under **${fnArgs.category}** 🛒✨`;
+              } else if (fnName === 'add_income') {
+                initialAnswer = `Done bhai! Recorded **${currencySymbol}${fnArgs.amount}** for **"${fnArgs.title}"** (${fnArgs.source || 'Income'}) 💰✨`;
               } else if (fnName === 'add_shopping_item') {
                 initialAnswer = `Added **"${fnArgs.name}"** to your household grocery checklist! 📝`;
               } else if (fnName === 'create_task') {
@@ -267,6 +315,10 @@ ${householdContextSummary || 'Active family household'}
             console.error(`[GeminiService] tool execution failed for ${fnName}:`, toolErr);
           }
         }
+      }
+
+      if (toolCallsExecuted.some((t) => t.success)) {
+        await invalidateHouseholdDashboard(householdId).catch(() => {});
       }
 
       return {

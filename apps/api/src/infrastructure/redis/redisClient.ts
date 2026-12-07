@@ -274,5 +274,6 @@ export async function invalidateHouseholdDashboard(householdId: string): Promise
     redis.invalidatePattern(`*homemind:v1:analytics:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:family-members:${householdId}*`),
     redis.invalidatePattern(`*homemind:v1:auth-me:${householdId}*`),
+    redis.invalidatePattern(`*homemind:v1:ai-context:${householdId}*`),
   ]);
 }
