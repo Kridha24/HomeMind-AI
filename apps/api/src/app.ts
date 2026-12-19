@@ -101,7 +101,9 @@ app.get('/health/ready', async (req: Request, res: Response) => {
   let redisStatus = 'disabled';
 
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    // Lightweight real table read (exposes no data) so managed Postgres providers (e.g. Supabase)
+    // register active database queries and never auto-pause due to inactivity.
+    await prisma.household.findFirst({ select: { id: true } });
     dbStatus = 'up';
   } catch (err) {
     dbStatus = 'down';

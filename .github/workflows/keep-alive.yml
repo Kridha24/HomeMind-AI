@@ -1,0 +1,43 @@
+name: Keep Live (Render + Supabase Keep-Alive)
+
+on:
+  schedule:
+    # Runs every 10 minutes so Render stays warm (<15m sleep threshold)
+    # and Supabase receives real table queries (prevents 7-day auto-pause).
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: keep-alive-ping
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    name: Keep Render Backend & Supabase DB Awake
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Ping Render Readiness & Database
+        run: |
+          echo "Pinging Render backend + Supabase DB (/health/ready)..."
+          BODY=$(curl -sS --max-time 60 --retry 2 --retry-delay 5 \
+            -w "\nHTTP_STATUS:%{http_code}" \
+            "https://homemind-ai-backend-yjk3.onrender.com/health/ready" || true)
+
+          HTTP_CODE=$(echo "$BODY" | awk -F: '/HTTP_STATUS:/{print $2}' | tr -d '[:space:]')
+          JSON_BODY=$(echo "$BODY" | sed '/HTTP_STATUS:/d')
+
+          echo "HTTP Status: ${HTTP_CODE:-none}"
+          echo "Response: $JSON_BODY"
+
+          if [ "$HTTP_CODE" = "200" ]; then
+            echo "Render + Supabase are LIVE and healthy."
+          else
+            echo "::warning::Backend returned HTTP ${HTTP_CODE:-error}. If Supabase is paused, restore it once in the Supabase Dashboard."
+          fi
+
+      - name: Verify Vercel Frontend
+        run: |
+          WEB_CODE=$(curl -sS -o /dev/null --max-time 20 -w "%{http_code}" "https://home-mind-ai-iota.vercel.app" || true)
+          echo "Vercel Frontend HTTP Status: ${WEB_CODE:-none}"
